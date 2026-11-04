@@ -1,2 +1,2 @@
 """Shared evidence format, independent of snapshot implementation dependencies."""
-SNAPSHOT_FORMAT = 4
+SNAPSHOT_FORMAT = 5

@@ -61,7 +61,8 @@ respective lists. No option silently clears the other list or script commands.
 Path declarations are rooted at the project: a trailing slash covers a subtree,
 otherwise only that file is covered. Globs, absolute/traversing paths, root-wide
 scope, symlink declarations and protected source/wrapper/manifest paths are
-rejected. Report output trees also reject source-like files and indexed inputs.
+rejected. Report output trees reject indexed inputs and explicit input conflicts. Generated
+files may have any extension, including source-like report assets.
 Use the dedicated reference guide for complete matching and recovery rules.
 
 Earlier records remain readable. v3 verification results and review snapshots
@@ -157,3 +158,23 @@ second source scan.
   preserving the repair branch/worktree. To roll back a committed repair,
   revert that repair commit on a new branch. Runtime evidence should be reviewed/reanchored under the selected
   algorithm; never restore stale evidence by editing format numbers or Work JSON.
+
+## Generic generated outputs (snapshot format 5)
+
+An accepted `verification.outputs` declaration defines a generated region across
+all stacks. Files inside it do not enter product snapshots, regardless of suffix,
+report tool, copied configuration, or build manifest. No report-specific allowlist
+is required. Git-indexed inputs, architecture source/test roots, verification
+scripts, explicit rules and bound inputs cannot be hidden by outputs. Links and
+traversal limits retain their existing checks.
+
+Untracked, undeclared hand-written files inside an output directory are treated
+as generated content; place business code in declared input roots. Directory
+names alone do not exclude anything. Existing `generated_output_suffixes` fields
+remain readable for compatibility but no longer authorize generated formats.
+
+Existing output lists require no edits. Format 5 changes snapshot and verification
+digests, so previous evidence must be refreshed through the normal lifecycle.
+Follow any existing baseline review requirement surfaced by CAO; a version
+upgrade does not supply approval or certify completion. Reports explicitly bound
+as acceptance evidence still have their content hash checked independently.

@@ -73,11 +73,25 @@ class SddRepairLoop(unittest.TestCase):
         self.assertEqual('deny', f.hook('pre_tool', **child, tool_name='edit',
                          tool_input={'path': f'.orchestrator/work/{f.wid}.json', 'new_string': '{}'})['decision'])
 
+    def test_generated_report_does_not_block_native_implementation(self):
+        f = self.f
+        f.propose()
+        f.approve()
+        f.write('target/site/jacoco/jacoco-resources/sort.js', 'generated report viewer')
+        result = f.hook('pre_tool', tool_name='edit',
+                        tool_input={'path': 'src/auth.py', 'new_string': 'changed'})
+        self.assertEqual('allow', result['decision'], result)
+
     def test_snapshot_fault_cannot_block_diagnosis_or_parent_communication(self):
         f = self.f
         f.propose()
         f.approve()
-        f.write('target/undeclared-source.py', 'cannot hide arbitrary source')
+        f.write('target/undeclared-source.py', 'explicit input cannot be hidden')
+        path = f.repo / '.orchestrator/config.json'
+        import json
+        cfg = json.loads(path.read_text())
+        cfg.setdefault('rules', {})['files'] = ['target/undeclared-source.py']
+        path.write_text(json.dumps(cfg))
         launcher = (f.repo / 'cao-unrelated').as_posix()
         from tests.repair_helpers import ROOT
         for tool, payload in [

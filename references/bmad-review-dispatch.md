@@ -172,16 +172,22 @@ New tickets expose `prompt_file`, `diff_file` and a hashed context policy. Send 
 exact prompt file as the independent child task. Do not ask every child to read
 the whole review step, SPEC, architecture or earlier findings. The layer's native
 prompt is preserved after runtime path substitution. Pi launch calls must set
-`async: false`; `worktree`, when supported, is a top-level host argument. Launch
-all blocking reviewers and await all final outputs before classification.
+`async: false`; `worktree`, when supported, is a top-level host argument. Follow
+the registered plugin schedule; legacy contracts allow one launch call per
+assistant turn. Collect all final outputs before classification.
 
 Blind reads only its frozen diff and own prompt. Other layers may read declared
-product files and their own instruction files. Edge claims remain unavailable
-until observed diff/instruction/product reads. Broad shell interpreters and
-unscoped searches cannot enforce this boundary; use explicit scoped read tools
-and ask the coordinator for disposable native checks. Tool path/order checks
-are process evidence, not proof of semantic tracing quality. The host does not
-inject the coordinator's project/requirement/history context into child sessions.
+product files and their own instruction files. Edge claims become available
+after a successful diff content read, and classification requires the frozen
+claims file to be content-read too. The verification-gap layer needs a successful content
+read of a product file or content search in a frozen product root. Directory
+listing and metadata-only tools do not satisfy these observations. Root-wide
+searches remain blocked; directory search is allowed only when every file under
+that frozen root is in the product manifest. Optional denied probes do not
+poison an otherwise complete review. These observations establish tool use, not
+that a reviewer understood the content or completed a semantically adequate
+review. The host does not inject coordinator project/requirement/history into
+child sessions.
 
 NO_VCS Work records retain baseline bytes in the bounded runtime archive. Legacy
 current-tree fallback is explicitly labeled best-effort when no historical
@@ -203,3 +209,39 @@ findings. Missing original/binding reports a layer-specific blocker; it cannot
 retroactively bind identities. Inspect those gaps before restarting only the
 unrecoverable layer. Replacing observed evidence for unchanged inputs requires
 `--restart-reason`; the reason is retained in history.
+
+Unbound tickets return `phase: launch_required` from resume. Register the installed
+plugin using `cao delegation register --manifest-json '<contract-json>'`, then
+use `cao delegation launch --plugin <id> --agent <installed-agent> --work <id>`.
+Execute the generated requests verbatim and bind new host-observed children.
+Keep the existing tickets; repeating resume or restarting Pi alone cannot bind
+them. Do not replace frozen prompts or work around write gates to register.
+
+### Complete and repair classified reviews
+
+Use `resolution-draft` for the active layer; its response identifies `submit` for
+oneshot and `resolve` for dispatch. The generated complete report carries source
+and finding hashes and frozen judgments. Put repair reasoning and actual file or
+execution references in `resolutions`, rather than changing classified evidence.
+`report-check` validates the same report without saving lifecycle state or retry
+records. Missing fields include a JSON path and finding ID.
+
+A stale test-log reference after native finalization does not by itself require
+another code reviewer. Restore an intact captured source or use the reported
+verification-refresh route. Repeated executions preserve canonical report bodies;
+use their new receipt references for new evidence. Reviewers must still inspect
+new product or intent changes when the review contract requires it.
+
+### Registered custom repair files
+
+On new tickets, editable reports are explicit outputs. Prefer the generated
+resolution-draft path; when another name is needed, pass `--output` within the
+returned current layer bundle before writing the file. `final-report.json` has
+no special filename privilege. Copying a report to an undeclared path causes
+`NATIVE_REVIEW_REPORT_UNREGISTERED`; use the returned create/adopt command and
+preserve original findings. Legacy canonical boundaries remain compatible.
+
+After reviewer completion, review status offers a draft command for qualified
+collected outputs. After classification it offers the repair draft; repair drafts
+offer read-only report-check before route-specific submit/resolve. Commands carry
+the Work identity so a later active-Work switch does not redirect them.

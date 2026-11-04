@@ -8,7 +8,7 @@ def command(args):
     from scripts.state_store import repo_transaction
     from scripts.path_guard import provider_artifact
     from scripts.cao_provider_workflows import provider_output_dirs
-    from scripts.native_execution import receipt_matches
+    from scripts.native_execution import receipt_matches, resolve_report
     from scripts.lifecycle_contract import inputs
     repo = repo_root(args.repo)
     with repo_transaction(repo):
@@ -32,7 +32,7 @@ def command(args):
             raise ValueError('NATIVE_REPORT_OUTPUT_UNREGISTERED: run lifecycle report-prepare before native execution')
         if target.exists():
             raise ValueError('NATIVE_REPORT_OUTPUT_EXISTS: preserve existing judgments; choose and register a new output for a new draft')
-        path = provider_artifact(repo, args.log, provider_output_dirs(work['sdd']['provider'], repo))
+        path = provider_artifact(repo, resolve_report(repo, work, args.log), provider_output_dirs(work['sdd']['provider'], repo))
         ref = {'path': path.relative_to(repo).as_posix(), 'sha256': sha256_file(path)}
         if not receipt_matches(repo, work, [ref]):
             raise ValueError('NATIVE_COMPLETION_REFERENCE_EXECUTION_REQUIRED')

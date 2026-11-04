@@ -153,7 +153,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--repo", default="."); sp.add_argument("--work"); sp.set_defaults(fn=cmd_sdd_sync)
     review = sdd_sub.add_parser("review", help="Record independent native reviews and pre-patch dispatch classification")
     review_sub = review.add_subparsers(dest="review_action", required=True)
-    for name in ("begin", "attach", "submit", "classify", "resolve", "findings", "prepare", "import", "status", "check", "draft", "classify-batch", "loopback", "diagnose", "recover", "resume", "resolution-draft", "migrate"):
+    for name in ("begin", "attach", "submit", "classify", "resolve", "findings", "prepare", "import", "status", "check", "draft", "classify-batch", "loopback", "diagnose", "recover", "resume", "resolution-draft", "report-check", "report-prepare", "migrate"):
         sp = review_sub.add_parser(name)
         sp.add_argument("--repo", default="."); sp.add_argument("--work")
         if name not in {'findings', 'prepare', 'status', 'classify-batch', 'loopback', 'resume', 'migrate'}:
@@ -180,7 +180,13 @@ def build_parser() -> argparse.ArgumentParser:
             mode.add_argument('--check', action='store_true')
             mode.add_argument('--apply', action='store_true')
             mode.add_argument('--rollback', help='Restore an unchanged upgrade checkpoint by migration ID')
+        elif name == 'report-check':
+            sp.add_argument('--report', required=True, help='Check a repair report without changing lifecycle state')
+        elif name == 'report-prepare':
+            sp.add_argument('--output', required=True)
+            sp.add_argument('--adopt', action='store_true', required=True)
         elif name == 'resolution-draft':
+            sp.add_argument('--output', help='Custom JSON output in the current layer bundle')
             sp.add_argument('--refresh', action='store_true', help='Refresh review snapshot and require new verification while preserving assertions')
         elif name == 'resume':
             sp.add_argument('--layer', action='append', help='Recover only these layers; default is all active layers')
@@ -256,9 +262,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_sdd_workflow)
     from scripts.delegation_adapters import command as delegation_command
     delegation = sub.add_parser('delegation').add_subparsers(dest='delegation_action', required=True)
-    for operation in ('register', 'show', 'launch', 'decode'):
+    for operation in ('schema', 'validate', 'register', 'show', 'launch', 'decode'):
         sp = delegation.add_parser(operation); sp.add_argument('--repo', default='.')
-        if operation == 'register': sp.add_argument('--manifest', required=True)
+        if operation in {'validate', 'register'}:
+            source = sp.add_mutually_exclusive_group(required=True)
+            source.add_argument('--manifest-json', help='Inline plugin contract JSON; no preparatory file write required')
+            if operation == 'register':
+                source.add_argument('--manifest', help='Repository-relative plugin contract JSON file')
         if operation in {'launch', 'decode'}: sp.add_argument('--plugin', required=True)
         if operation == 'launch':
             sp.add_argument('--work'); sp.add_argument('--agent', required=True)
@@ -413,6 +423,7 @@ def main(argv: list[str] | None = None) -> int:
             cmd_sdd_list, cmd_sdd_install, cmd_sdd_select,
         }
         repair_or_read = repair_or_read or getattr(args, 'conformance_action', None) in {'show', 'check'} or getattr(args, 'knowledge_action', None) in {'list', 'show'}
+        repair_or_read = repair_or_read or getattr(args, 'delegation_action', None) in {'schema', 'validate', 'show', 'register', 'launch', 'decode'}
         if not repair_or_read:
             host = getattr(args, "host", None)
             restart = restart_state(repo_root(args.repo), host if host in HOST_ADAPTER_META else detect_current_host())

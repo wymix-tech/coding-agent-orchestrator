@@ -104,12 +104,14 @@ class NativeSessionReplay(unittest.TestCase):
         t.run_cli('gate', 'satisfy', '--gate', 'scope_review', '--evidence', 'Native frozen scope and all review findings were inspected.')
         # SPEC done cannot satisfy actual acceptance evidence.
         rejected = t.run_cli('lifecycle', 'bind', '--report', t.spec, '--gate', 'sdd_acceptance', expected=2)
-        self.assertIn('CHECK_EVIDENCE_REQUIRED', rejected['error'])
+        self.assertEqual('NATIVE_COMPLETION_CRITERION_EVIDENCE_REQUIRED', rejected['error'])
         current = inputs(t.repo, t.work())
         acceptance = {'evidence_type': 'acceptance_result', 'status': 'passed', 'work_id': t.wid,
                       'requirement_sha256': t.work()['requirement']['sha256'], 'code_snapshot': current['code_snapshot'],
-                      'checks': [{'id': 'credentials', 'description': 'Correct credentials succeed and incorrect passwords are rejected',
-                                  'status': 'passed', 'gates': ['sdd_acceptance'], 'evidence': [{'path': '_bmad-output/native-tests.log', 'sha256': __import__('hashlib').sha256((t.repo / '_bmad-output/native-tests.log').read_bytes()).hexdigest()}]}]}
+                      'checks': [{'id': 'native-' + criterion['id'], 'criterion_id': criterion['id'],
+                                  'description': criterion['description'], 'status': 'passed', 'gates': ['sdd_acceptance'],
+                                  'evidence': [test_ref]}
+                                 for criterion in json.loads((t.repo / 'acceptance.json').read_text())['criteria']]}
         t.write('_bmad-output/acceptance.json', json.dumps(acceptance))
         t.run_cli('lifecycle', 'bind', '--report', '_bmad-output/native-tests.log', '--report', '_bmad-output/acceptance.json', '--gate', 'sdd_acceptance')
         t.run_cli('conformance', 'check')

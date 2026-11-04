@@ -136,7 +136,7 @@ class ReviewLaunchAndRecovery(unittest.TestCase):
         ticket = self.begin()['review']
         t.hook('subagent_start', subagent_id='review-child', model='deepseek-flash', provider='deepseek')
         from scripts.review_observation import task_marker
-        t.hook('prompt_submit', subagent_id='review-child', prompt=task_marker(ticket, 'blind-hunter'))
+        t.hook('prompt_submit', subagent_id='review-child', prompt=(t.repo / json.loads((t.repo / ticket['context_package']['path']).read_text())['prompt']).read_text())
         t.env['PI_SESSION_ID'] = 'review-child'
         t.run_cli('bootstrap', '--host', 'pi')
         self.assertEqual('subagent', cao.load_session(t.repo, 'review-child', host='pi')['kind'])
@@ -146,32 +146,37 @@ class ReviewLaunchAndRecovery(unittest.TestCase):
         raw = '# Findings\n\n- Real bug\n  - Nested proof\n\n```python\n- example\n```\n\n- Another bug\n'
         path = '_bmad-output/reviews/raw.md'
         t.write(path, raw)
+        policy = json.loads((t.repo / attached['context_package']['path']).read_text())
+        for name in policy['required_reads']:
+            content = (t.repo / name).read_text()
+            event = {'subagent_id': 'review-child', 'tool_name': 'read', 'tool_input': {'path': name}, 'tool_result': content}
+            t.hook('pre_tool', **event)
+            t.hook('post_tool', **event)
         t.hook('turn_end', subagent_id='review-child', last_assistant_message=raw)
         before = (t.repo / '.orchestrator/work' / (t.wid + '.json')).read_bytes()
         parsed = t.run_cli('sdd', 'review', 'findings', '--source', path)
         self.assertEqual(['finding-1', 'finding-2'], [f['id'] for f in parsed['findings']])
         self.assertIn('Nested proof', parsed['findings'][0]['content'])
         self.assertEqual(before, (t.repo / '.orchestrator/work' / (t.wid + '.json')).read_bytes())
-        report = {'run_id': ticket['id'], 'input_sha256': ticket['input_sha256'],
-                  'reviewer': attached['execution_binding']['reviewer'], 'findings_file': path,
-                  'findings': [{'id': f['id'], 'verdict': 'medium', 'disposition': 'patch', 'evidence': 'Confirmed current code'}
-                               for f in parsed['findings']]}
-        t.write('_bmad-output/triage.json', json.dumps(report))
-        from tests.helpers import bind_fixture_finding_content
-        bind_fixture_finding_content(t.repo, t.repo / '_bmad-output/triage.json')
-        t.run_cli('sdd', 'review', 'classify', '--layer', 'blind-hunter', '--report', '_bmad-output/triage.json')
+        drafted = t.run_cli('sdd', 'review', 'draft', '--layer', 'blind-hunter')
+        triage = drafted['report']
+        report = json.loads((t.repo / triage).read_text())
+        for finding in report['findings']:
+            finding.update(verdict='medium', disposition='patch', evidence='Confirmed current code')
+        t.write(triage, json.dumps(report))
+        t.run_cli('sdd', 'review', 'classify', '--layer', 'blind-hunter', '--report', triage)
         t.write('product.py', 'patched = True\n')
         again = self.begin()
         self.assertEqual(ticket['id'], again['review']['id'])
         self.assertTrue(again['reused'])
         self.assertIn('Do not begin or classify again', again['next'])
-        t.write('_bmad-output/resolve.json', json.dumps({'run_id': ticket['id'], 'resolved_ids': ['finding-1', 'finding-2']}))
-        rejected = t.run_cli('sdd', 'review', 'resolve', '--layer', 'blind-hunter', '--report', '_bmad-output/resolve.json', expected=2)
+        resolution = t.run_cli('sdd', 'review', 'resolution-draft', '--layer', 'blind-hunter')['report']
+        rejected = t.run_cli('sdd', 'review', 'resolve', '--layer', 'blind-hunter', '--report', resolution, expected=2)
         self.assertIn('RESOLUTION_EVIDENCE_REQUIRED', rejected['error'])
         from tests.helpers import bind_fixture_resolution
         self.assertEqual('patched = True\n', (t.repo / 'product.py').read_text())
-        bind_fixture_resolution(t.repo, t.work(), 'blind-hunter', t.repo / '_bmad-output/resolve.json', ['product.py'], 'Product fixture records the patched flag')
-        t.run_cli('sdd', 'review', 'resolve', '--layer', 'blind-hunter', '--report', '_bmad-output/resolve.json')
+        bind_fixture_resolution(t.repo, t.work(), 'blind-hunter', t.repo / resolution, ['product.py'], 'Product fixture records the patched flag')
+        t.run_cli('sdd', 'review', 'resolve', '--layer', 'blind-hunter', '--report', resolution)
         self.assertEqual(raw, (t.repo / path).read_text())
         self.assertTrue(native.review_state(t.repo, t.work(), cao.code_snapshot)['ready'])
 
@@ -195,11 +200,12 @@ class NativeTriagePolicy(unittest.TestCase):
     def test_declared_frozen_contradiction_blocks_patching_even_with_empty_findings(self):
         t = self.t
         t.classify('blind-hunter', [])
-        path = t.repo / '_bmad-output/blind-hunter-triage.json'
+        path = t.triage_paths['blind-hunter']
         report = json.loads(path.read_text())
         report['intent_conflicts'] = ['Frozen Always forbids all credentials in responses but login matrix requires a credential response']
-        path.write_text(json.dumps(report))
         t.begin()
+        path = t.triage_paths['blind-hunter']
+        path.write_text(json.dumps(report))
         native.classify_review(t.repo, t.work, 'blind-hunter', path.relative_to(t.repo), t.snapshot)
         t.classify('verification-gap', [])
         self.assertEqual('NATIVE_REVIEW_LOOPBACK_REQUIRED', native.dispatch_patch_state(t.repo, t.work, t.snapshot)['reason'])

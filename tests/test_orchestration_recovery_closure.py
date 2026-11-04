@@ -10,12 +10,18 @@ class RecoveryClosure(unittest.TestCase):
     check = lifecycle_fixture.NativeLifecycle.check
     cli = lifecycle_fixture.NativeLifecycle.cli
     work = lifecycle_fixture.NativeLifecycle.work
-    bind = lifecycle_fixture.NativeLifecycle.bind
+    def bind(self):
+        from scripts.native_execution import resolve_report, receipts
+        work = self.work()
+        requested = 'openspec/completion-run.log'
+        name = resolve_report(self.repo, work, requested) if any(
+            row.get('requested_report') == requested for row in receipts(work)) else 'openspec/completion.md'
+        return self.check('lifecycle', 'bind', '--report', name)
 
     def execute(self):
         from scripts.cao_runtime import config
         command = config(self.repo)['verification']['scripts'][0]['command']
-        return self.check('lifecycle', 'execute', '--command', command, '--report', 'openspec/completion.md')
+        return self.check('lifecycle', 'execute', '--command', command, '--report', 'openspec/completion-run.log')
 
     def test_native_success_is_resolved_and_resumable(self):
         from scripts.runtime_queries import inspect_run
@@ -50,7 +56,7 @@ class RecoveryClosure(unittest.TestCase):
     def test_wrapper_execution_keeps_dependencies_without_command_in_log(self):
         from scripts.cao_runtime import config
         command = config(self.repo)['verification']['scripts'][0]['command']
-        self.check('lifecycle', 'execute', '--command', command, '--report', 'openspec/completion.md')
+        self.check('lifecycle', 'execute', '--command', command, '--report', 'openspec/completion-run.log')
         self.bind()
         self.check('conformance', 'check')
 
@@ -67,7 +73,7 @@ class RecoveryClosure(unittest.TestCase):
         work['verification'] = {'status': 'failed', 'run_id': 'failed-baseline'}
         save_work(self.repo, work)
         self.check('lifecycle', 'repair', '--kind', 'product', '--reason', 'product diagnosis')
-        self.assertNotEqual(0, self.cli('lifecycle', 'bind', '--report', 'openspec/completion.md')[0])
+        self.assertNotEqual(0, self.cli('lifecycle', 'bind', '--report', 'openspec/completion-run.log')[0])
         self.assertIn('completion_repair', self.work()['sdd'])
         self.execute()
         self.bind()
@@ -243,7 +249,7 @@ class RecoveryClosure(unittest.TestCase):
             self.assertIsNotNone(rid)
             self.check('runtime', 'cancel', '--work', '_unassigned', '--run', rid, '--reason', 'operator cancellation')
             result = future.result(timeout=5)
-        self.assertEqual(130, result['exit_code'])
+        self.assertEqual(130, result['exit_code'], result)
         self.assertEqual('cancelled', result['process_status'])
         self.assertEqual('complete', self.check('runtime', 'show', '--work', '_unassigned', '--run', rid)['recovery_status'])
 
@@ -325,7 +331,7 @@ class RecoveryClosure(unittest.TestCase):
         work = self.work()
         work['sdd']['completion_repair'].pop('execution_boundary')
         save_work(self.repo, work)
-        self.assertNotEqual(0, self.cli('lifecycle', 'bind', '--report', 'openspec/completion.md')[0])
+        self.assertNotEqual(0, self.cli('lifecycle', 'bind', '--report', 'openspec/completion-run.log')[0])
         self.execute()
         self.bind()
         self.assertNotIn('completion_repair', self.work()['sdd'])
@@ -337,7 +343,7 @@ class RecoveryClosure(unittest.TestCase):
         work = self.work()
         work['execution_generation'] = work.get('execution_generation', 0) + 1
         save_work(self.repo, work)
-        self.assertNotEqual(0, self.cli('lifecycle', 'bind', '--report', 'openspec/completion.md')[0])
+        self.assertNotEqual(0, self.cli('lifecycle', 'bind', '--report', 'openspec/completion-run.log')[0])
         self.assertIn('completion_repair', self.work()['sdd'])
 
     def test_multiple_reports_require_post_repair_receipt_for_each(self):
@@ -345,9 +351,9 @@ class RecoveryClosure(unittest.TestCase):
         from scripts.cao_runtime import config
         command = config(self.repo)['verification']['scripts'][0]['command']
         self.check('lifecycle', 'execute', '--command', command, '--report', 'openspec/second.log')
-        self.assertNotEqual(0, self.cli('lifecycle', 'bind', '--report', 'openspec/completion.md', '--report', 'openspec/second.log')[0])
+        self.assertNotEqual(0, self.cli('lifecycle', 'bind', '--report', 'openspec/completion-run.log', '--report', 'openspec/second.log')[0])
         self.execute()
-        self.check('lifecycle', 'bind', '--report', 'openspec/completion.md', '--report', 'openspec/second.log')
+        self.check('lifecycle', 'bind', '--report', 'openspec/completion-run.log', '--report', 'openspec/second.log')
         self.assertNotIn('completion_repair', self.work()['sdd'])
 
     def test_binding_commit_failure_keeps_repair_recoverable(self):
@@ -359,7 +365,7 @@ class RecoveryClosure(unittest.TestCase):
         from scripts.cao_work_store import save_work
         self.prepare_product_repair()
         self.execute()
-        args = build_parser().parse_args(['lifecycle', 'bind', '--repo', str(self.repo), '--report', 'openspec/completion.md'])
+        args = build_parser().parse_args(['lifecycle', 'bind', '--repo', str(self.repo), '--report', 'openspec/completion-run.log'])
         calls = []
         def fail_once(repo, work):
             calls.append(True)
@@ -384,11 +390,11 @@ class RecoveryClosure(unittest.TestCase):
             result = execute(*args, **kwargs)
             (self.repo / 'feature.py').write_text('valid = False\n')
             return result
-        args = build_parser().parse_args(['lifecycle', 'execute', '--repo', str(self.repo), '--command', sys.executable + ' preparation_suite.py', '--report', 'openspec/completion.md'])
+        args = build_parser().parse_args(['lifecycle', 'execute', '--repo', str(self.repo), '--command', sys.executable + ' preparation_suite.py', '--report', 'openspec/completion-run.log'])
         with patch('scripts.runtime_execution.execute', side_effect=changed), contextlib.redirect_stdout(io.StringIO()):
             self.assertNotEqual(0, command(args))
         self.assertEqual('stale', self.work()['sdd']['completion_executions'][-1]['status'])
-        self.assertNotEqual(0, self.cli('lifecycle', 'bind', '--report', 'openspec/completion.md')[0])
+        self.assertNotEqual(0, self.cli('lifecycle', 'bind', '--report', 'openspec/completion-run.log')[0])
 
     def test_static_shell_helper_change_invalidates_native_receipt(self):
         from scripts.cao_runtime import config
@@ -404,10 +410,10 @@ class RecoveryClosure(unittest.TestCase):
         spec.write_text(spec.read_text() + '\n## Native Verification\n`' + command + '`\n')
         self.check('sdd', 'spec', 'bind', '--spec', 'openspec/spec.md', '--criteria-section', 'Acceptance', '--replace')
         self.check('lifecycle', 'declare', '--source', 'openspec/spec.md', '--command', command, '--reason', 'Native static helper verification')
-        self.check('lifecycle', 'execute', '--command', command, '--report', 'openspec/completion.md')
+        self.check('lifecycle', 'execute', '--command', command, '--report', 'openspec/completion-run.log')
         self.bind()
         helper.write_text('# helper changed after execution\n')
         from scripts.native_execution import receipt_matches
         work = self.work()
         self.assertFalse(receipt_matches(self.repo, work, work['sdd']['completion_evidence']['reports']))
-        self.assertNotEqual(0, self.cli('lifecycle', 'bind', '--report', 'openspec/completion.md')[0])
+        self.assertNotEqual(0, self.cli('lifecycle', 'bind', '--report', 'openspec/completion-run.log')[0])

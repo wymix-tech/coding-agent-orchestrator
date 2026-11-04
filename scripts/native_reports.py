@@ -24,7 +24,12 @@ def read(repo, work, path, *, execution=None):
     if execution is None:
         from scripts.cao_runtime import sha256_file
         relative = path.relative_to(repo).as_posix()
-        from scripts.native_execution import receipts
+        from scripts.native_execution import receipts, explain_receipt, receipt_error
+        known = [ref for row in receipts(work) for ref in row.get('reports', []) if ref.get('path') == relative]
+        if known:
+            explanation = explain_receipt(repo, work, [known[-1]])
+            if explanation['reason'] in {'report_changed', 'failed_or_unresolved'}:
+                raise receipt_error(explanation)
         execution = next((row for row in reversed(receipts(work))
                           if row.get('status') == 'passed' and {'path': relative, 'sha256': sha256_file(path)} in row.get('reports', [])), None)
     text = path.read_text(encoding='utf-8-sig')
@@ -172,11 +177,31 @@ def read(repo, work, path, *, execution=None):
         if (item.get('id') and item.get('description') and outcome(item.get('status')) == 'passed'
                 and item.get('evidence')):
             coverage.update(gates)
-    return {'adapter': adapter, 'outcome': 'passed', 'identities': identities,
+    declaration = ((work.get('sdd') or {}).get('acceptance') or {}).get('declaration') or {}
+    criterion_coverage = []
+    for criterion in declaration.get('criteria', []):
+        identity = criterion.get('id') if isinstance(criterion, dict) else None
+        matches = []
+        for check in check_records:
+            detail = check.get('check') if isinstance(check.get('check'), dict) else {}
+            named = {check.get('criterion_id'), detail.get('criterion_id')}
+            declared_criteria = check.get('criteria', [])
+            if not isinstance(declared_criteria, list) or any(not isinstance(value, str) for value in declared_criteria):
+                raise ValueError('NATIVE_COMPLETION_CRITERION_MAPPING_INVALID: checks.criteria must be an array of criterion IDs')
+            named.update(declared_criteria)
+            if identity in named:
+                matches.append(check)
+        criterion_coverage.append({'criterion_id': identity,
+            'status': 'passed' if any(outcome(row.get('status')) == 'passed' and 'sdd_acceptance' in row.get('gates', []) for row in matches) else 'missing',
+            'check_ids': sorted({str(row.get('id')) for row in matches if row.get('id')})})
+    result = {'adapter': adapter, 'outcome': 'passed', 'identities': identities,
             'evidence_types': types, 'gate_coverage': sorted(coverage),
             'check_records': check_records,
             'checks_observed': checks, 'exit_codes': exit_codes, 'commands': commands,
             'source': path.relative_to(repo).as_posix()}
+    if criterion_coverage:
+        result['criterion_coverage'] = criterion_coverage
+    return result
 
 
 def validate_coverage(repo, work, reports, observations, gates, *, previous_binding=None):
@@ -185,6 +210,13 @@ def validate_coverage(repo, work, reports, observations, gates, *, previous_bind
     covered = set()
     for observation in observations:
         validate_references(repo, work, observation, previous_binding=previous_binding)
+    if 'sdd_acceptance' in gates:
+        declaration = ((work.get('sdd') or {}).get('acceptance') or {}).get('declaration') or {}
+        expected = {row.get('id') for row in declaration.get('criteria', []) if isinstance(row, dict) and row.get('id')}
+        observed = {row.get('criterion_id') for observation in observations for row in observation.get('criterion_coverage', []) if row.get('status') == 'passed'}
+        missing = sorted(expected - observed)
+        if missing:
+            raise ValueError('NATIVE_COMPLETION_CRITERION_EVIDENCE_REQUIRED: map a passed, evidence-backed check to each criterion: ' + ', '.join(missing))
     for ref, row in zip(reports, observations):
         if 'workflow_declaration' in row['evidence_types'] and not row['check_records']:
             raise ValueError('NATIVE_COMPLETION_CHECK_EVIDENCE_REQUIRED: document/workflow status is not a verification result')
@@ -194,8 +226,11 @@ def validate_coverage(repo, work, reports, observations, gates, *, previous_bind
         from scripts.lifecycle_contract import inputs
         scoped = scoped and identities.get('code_snapshot') == inputs(repo, work)['code_snapshot']
         scoped = scoped and identities.get('requirement_sha256') == work['requirement']['sha256']
-        if not observed and not scoped:
-            raise ValueError('NATIVE_COMPLETION_EXECUTION_SOURCE_REQUIRED: capture actual output with cao lifecycle execute, or supply a native check report identifying this Work and code_snapshot')
+        if not observed:
+            from scripts.native_execution import explain_receipt, receipt_error
+            explanation = explain_receipt(repo, work, [ref], binding=previous_binding)
+            if not scoped or explanation['reason'] != 'unobserved':
+                raise receipt_error(explanation)
         covered.update(row['gate_coverage'])
         if observed and row['exit_codes'] and row['commands']:
             covered.add('verification')
@@ -232,4 +267,6 @@ def validate_references(repo, work, observation, *, previous_binding=None):
                 raise ValueError(f'NATIVE_COMPLETION_REFERENCE_CHANGED: {field}.sha256 expected={ref["sha256"]} actual={actual}')
             verified.append({'path': path.relative_to(repo).as_posix(), 'sha256': actual})
         if not receipt_matches(repo, work, verified, binding=previous_binding):
-            raise ValueError('NATIVE_COMPLETION_REFERENCE_EXECUTION_REQUIRED: ' + location)
+            from scripts.native_execution import explain_receipt, receipt_error
+            explanation = explain_receipt(repo, work, verified, binding=previous_binding)
+            raise receipt_error(explanation, code='NATIVE_COMPLETION_REFERENCE_EXECUTION_REQUIRED' if explanation['reason'] == 'unobserved' else None)

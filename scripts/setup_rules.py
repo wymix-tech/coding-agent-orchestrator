@@ -144,7 +144,7 @@ def scaffold(rule, identity, *, framework=None):
         ns, java, junit = i['namespace'], i['java_version'], i['junit_version']
         path = ns.replace('.', '/')
         put('src/main/java/' + path + '/Baseline.java', 'package ' + ns + ';\npublic final class Baseline {\n public static boolean ready() { return true; }\n}\n', 'entry')
-        put('src/test/java/' + path + '/BaselineTest.java', 'package ' + ns + ';\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\nclass BaselineTest {\n @Test void loads() { assertTrue(Baseline.ready()); }\n}\n', 'test')
+        put('src/test/java/' + path + '/BaselineTest.java', 'package ' + ns + ';\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\nclass BaselineTest {\n @Test void loads() { assertTrue(Baseline.ready()); org.junit.jupiter.api.Assertions.assertEquals("' + java + '", System.getProperty("java.specification.version").replaceFirst("^1[.]", ""), "Run tests with the selected JDK"); }\n}\n', 'test')
         if rule == 'java-maven':
             put('pom.xml', '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>\n<groupId>' + i['group_id'] + '</groupId><artifactId>' + i['artifact_id'] + '</artifactId><version>0.1.0</version>\n<properties><maven.compiler.release>' + java + '</maven.compiler.release></properties>\n<dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>' + junit + '</version><scope>test</scope></dependency></dependencies>\n<build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version><configuration><failIfNoTests>true</failIfNoTests></configuration></plugin></plugins></build></project>\n', 'manifest')
             check('build', 'mvn -B compile', 'build')
@@ -179,6 +179,4 @@ def scaffold(rule, identity, *, framework=None):
         outputs = ['build/']
     return {'schema_version': 1, 'rule': {'id': rule, 'version': spec['version']}, 'identity': identity,
             'files': files, 'checks': checks, 'outputs': outputs,
-            **({'generated_output_suffixes': {'dist/': ['.js']}} if rule == 'typescript-node' else {}),
-            **({'generated_output_suffixes': {'build/': ['.js']}} if rule == 'java-gradle' else {}),
             'required_capabilities': spec['capabilities']}

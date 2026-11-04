@@ -203,7 +203,7 @@ def main():
                 assert decision(event("pre_tool", tool_name="exec_command", tool_input={"cmd": "printf x > ../.orchestrator/config.json", "workdir": str(subdir)})) == "deny"
                 complete_acceptance(repo, lambda _repo, *argv: (0, cli(*argv)), wid)
                 verified = cli("verify")
-                assert verified["verification"]["snapshot_format"] == 4
+                assert verified["verification"]["snapshot_format"] == 5
                 assert verified["verification"]["run_id"]
                 runtime_run = verified["verification"]["run_id"]
                 assert cli("runtime", "show", "--run", runtime_run)["admission_status"] == "passed"

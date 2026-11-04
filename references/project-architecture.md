@@ -24,8 +24,11 @@ cao project architecture apply --scope root --evidence <observed-user-evidence-i
 ```
 
 Only edit the returned `architecture-inputs/<scope>.md` input. Apply requires actual
-host-observed evidence mentioning the chosen rule ID. Ask the user to select the
-concrete recommended ID once; preserve this choice across restarts. The compare
+host-observed evidence mentioning the chosen rule ID. Offer a human-readable
+request-bound question option (for example, label `模块化 DDD`, description
+`spring-boot-modular-ddd`). The selected option supplies the rule ID as evidence;
+do not require the user to type that internal ID again. Preserve the choice
+across restarts. The compare
 and swap hash protects existing content. Apply does not create business files or
 execute commands. Missing variables, conflicting stack/scope paths and malformed
 rules fail. Review the diff before acceptance; do not change the chosen stack to

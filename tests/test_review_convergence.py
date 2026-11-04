@@ -132,6 +132,109 @@ class ReviewIntegrationTests(unittest.TestCase):
         return t.run_cli('sdd', 'review', 'attach', '--reviewer-session', name, '--layer', package['layer'],
                          '--run', package['run_id'], '--input-sha256', package['input_sha256'], '--model', 'fixture-model')
 
+    def inspect_required_context(self, package, child):
+        t = self.t
+        run = t.work()['sdd']['native_reviews'][package['layer']]
+        policy = json.loads((t.repo / run['context_package']['path']).read_text())
+        paths = list(policy['required_reads'])
+        if package['layer'] == 'verification-gap':
+            paths.append(policy['product_paths'][0])
+        for path in paths:
+            args = {'kind': 'subagent', 'subagent_id': child, 'tool_name': 'read', 'tool_input': {'path': path}}
+            result = t.hook('pre_tool', **args)
+            self.assertEqual('allow', result['decision'], result)
+            t.hook('post_tool', **args)
+
+    def test_two_passed_layers_refresh_shared_stale_execution_without_reviewers(self):
+        from scripts.cao_runtime import config, sha256_file, verification_scripts
+        t = self.t
+        t.run_cli('lifecycle', 'migrate')
+        t.write('src/auth.py', 'value = 1\n')
+        t.write('tests/test_auth.py', 'import unittest\nfrom src.auth import value\nclass Value(unittest.TestCase):\n def test_value(self):\n  self.assertEqual(2, value)\n')
+        packages = self.fixture.prepare('--external-session')['reviews']
+        for number, package in enumerate(packages):
+            child = 'repair-reviewer-' + str(number)
+            self.child(package, name=child)
+            self.inspect_required_context(package, child)
+            t.hook('turn_end', kind='subagent', subagent_id=child,
+                   last_assistant_message='- The product value must be two.')
+        for package in packages:
+            drafted = t.run_cli('sdd', 'review', 'draft', '--layer', package['layer'])
+            path = t.repo / drafted['report']
+            report = json.loads(path.read_text())
+            report['findings'][0].update(verdict='low', disposition='patch', evidence='The current product value is one.')
+            path.write_text(json.dumps(report))
+            t.run_cli('sdd', 'review', 'classify', '--layer', package['layer'], '--report', drafted['report'])
+        t.write('src/auth.py', 'value = 2\n')
+        command = verification_scripts(config(t.repo))[0]['command']
+        execution = t.run_cli('lifecycle', 'execute', '--command', command, '--report', '_bmad-output/repair-tests.log')['execution']
+        for package in packages:
+            drafted = t.run_cli('sdd', 'review', 'resolution-draft', '--layer', package['layer'])
+            path = t.repo / drafted['report']
+            report = json.loads(path.read_text())
+            report['resolutions'][0].update(explanation='Correct the product value.', changes=[{
+                'path': 'src/auth.py', 'sha256': sha256_file(t.repo / 'src/auth.py'), 'reason': 'Set the required value'}],
+                verification=[{'kind': 'test', 'code_snapshot': report['code_snapshot'],
+                               'assertion': 'The product value equals two', 'observed': 'Value.test_value passed',
+                               'evidence': [execution['reports'][0]]}])
+            path.write_text(json.dumps(report))
+            t.run_cli('sdd', 'review', 'resolve', '--layer', package['layer'], '--report', drafted['report'])
+        before = copy.deepcopy(t.work()['sdd']['native_reviews'])
+        (t.repo / execution['reports'][0]['path']).write_text('Altered old native result')
+        refreshed = t.run_cli('lifecycle', 'execute', '--command', command, '--report', '_bmad-output/repair-tests.log')['execution']
+        self.assertEqual('passed', refreshed['status'], refreshed)
+        for package in packages:
+            drafted = t.run_cli('sdd', 'review', 'resolution-draft', '--layer', package['layer'], '--refresh')
+            path = t.repo / drafted['report']
+            report = json.loads(path.read_text())
+            report['resolutions'][0]['verification'][0].update(observed='Value.test_value passed again', evidence=[refreshed['reports'][0]])
+            path.write_text(json.dumps(report))
+            from scripts.native_execution import receipt_matches
+            self.assertTrue(receipt_matches(t.repo, t.work(), [refreshed['reports'][0]]),
+                            'Creating a repair draft must preserve the fresh execution receipt.')
+            t.run_cli('sdd', 'review', 'report-check', '--layer', package['layer'], '--report', drafted['report'])
+            t.run_cli('sdd', 'review', 'resolve', '--layer', package['layer'], '--report', drafted['report'])
+        after = t.work()['sdd']['native_reviews']
+        for package in packages:
+            layer = package['layer']
+            self.assertEqual('passed', after[layer]['status'])
+            for field in ('id', 'execution_binding', 'findings', 'inputs'):
+                self.assertEqual(before[layer][field], after[layer][field])
+        self.assertEqual(t.run_cli('sdd', 'review', 'status')['review_counts']['total_task_count'], len(packages))
+
+    def test_resolution_report_check_uses_submit_contract_without_state_changes(self):
+        t = self.t
+        packages = self.fixture.prepare('--external-session')['reviews']
+        for number, package in enumerate(packages):
+            child = 'check-reviewer-' + str(number)
+            self.child(package, name=child)
+            self.inspect_required_context(package, child)
+            t.hook('turn_end', kind='subagent', subagent_id=child,
+                   last_assistant_message='- Suspected issue is already prevented by the product guard.')
+        reports = []
+        for package in packages:
+            drafted = t.run_cli('sdd', 'review', 'draft', '--layer', package['layer'])
+            path = t.repo / drafted['report']
+            report = json.loads(path.read_text())
+            report['findings'][0].update(verdict='false', disposition='reject', evidence='The existing guard rejects this trigger.')
+            path.write_text(json.dumps(report))
+            reports.append((package, drafted['report']))
+        for package, report in reports:
+            t.run_cli('sdd', 'review', 'classify', '--layer', package['layer'], '--report', report)
+        package = packages[0]
+        drafted = t.run_cli('sdd', 'review', 'resolution-draft', '--layer', package['layer'])
+        self.assertIn('resolve --layer', drafted['submit_command'])
+        before = copy.deepcopy(t.work())
+        checked = t.run_cli('sdd', 'review', 'report-check', '--layer', package['layer'], '--report', drafted['report'])
+        self.assertTrue(checked['ok'])
+        self.assertEqual(before, t.work())
+        report = json.loads((t.repo / drafted['report']).read_text())
+        report['findings'][0]['evidence'] = 'A repair explanation overwrote the original judgment.'
+        (t.repo / drafted['report']).write_text(json.dumps(report))
+        checked = t.run_cli('sdd', 'review', 'report-check', '--layer', package['layer'], '--report', drafted['report'], expected=2)
+        self.assertEqual('$.findings[0].evidence', checked['diagnostics'][0]['field'])
+        self.assertEqual(before, t.work())
+
     def test_coordinator_attaches_actual_child_and_drafts_original_report(self):
         t = self.t
         package = self.package()
@@ -142,6 +245,7 @@ class ReviewIntegrationTests(unittest.TestCase):
         source = '_bmad-output/raw-findings.md'
         raw = '### Real gap\n- Surface: login\n- Missing verification: cookie\n'
         t.write(source, raw)
+        self.inspect_required_context(package, 'readonly-child')
         t.hook('turn_end', kind='subagent', subagent_id='readonly-child', last_assistant_message=raw)
         drafted = t.run_cli('sdd', 'review', 'draft', '--layer', package['layer'], '--source', source)
         report = json.loads((t.repo / drafted['report']).read_text())
@@ -165,6 +269,7 @@ class ReviewIntegrationTests(unittest.TestCase):
         self.assertIn('CONTEXT_PATH_FORBIDDEN', forbidden['reason'])
         status = t.run_cli('sdd', 'review', 'diagnose', '--layer', package['layer'])
         self.assertEqual('bound', status['phase'])
+        self.inspect_required_context(package, 'auto-reviewer')
         t.hook('turn_end', kind='subagent', subagent_id='auto-reviewer',
                last_assistant_message='- Real original finding\n\n```acceptance-report\n{}\n```')
         status = t.run_cli('sdd', 'review', 'diagnose', '--layer', package['layer'])
@@ -183,6 +288,7 @@ class ReviewIntegrationTests(unittest.TestCase):
             if other['layer'] != package['layer']:
                 child = 'other-' + other['layer']
                 self.child(other, name=child)
+                self.inspect_required_context(other, child)
                 t.hook('turn_end', kind='subagent', subagent_id=child, last_assistant_message='[]')
         t.run_cli('sdd', 'review', 'classify', '--layer', package['layer'], '--report', drafted['report'])
         self.assertEqual('classified', t.run_cli('sdd', 'review', 'diagnose', '--layer', package['layer'])['phase'])
@@ -217,7 +323,9 @@ class ReviewIntegrationTests(unittest.TestCase):
         packages = self.fixture.prepare('--external-session')['reviews']
         reports = []
         for package in packages:
-            self.child(package, name='child-' + package['layer'])
+            child = 'child-' + package['layer']
+            self.child(package, name=child)
+            self.inspect_required_context(package, child)
             source = '_bmad-output/' + package['layer'] + '.json'
             t.write(source, '[]')
             t.hook('turn_end', kind='subagent', subagent_id='child-' + package['layer'], last_assistant_message='[]')
@@ -235,8 +343,7 @@ class ReviewIntegrationTests(unittest.TestCase):
         t.write(reports[-1], json.dumps(broken))
         t.run_cli('sdd', 'review', 'classify-batch', '--report', manifest)
         for package in packages:
-            resolved = '_bmad-output/' + package['layer'] + '-resolved.json'
-            t.write(resolved, json.dumps({'resolved_ids': []}))
+            resolved = t.run_cli('sdd', 'review', 'resolution-draft', '--layer', package['layer'])['report']
             t.run_cli('sdd', 'review', 'resolve', '--layer', package['layer'], '--report', resolved)
         raw = json.loads((t.repo / 'acceptance.json').read_text())
         raw['criteria'][0]['covers'] += raw['criteria'][-1]['covers']

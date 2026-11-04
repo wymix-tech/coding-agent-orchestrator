@@ -42,11 +42,12 @@ class RoundIntegrity(RepairCase):
             raw.write_text('- Actual fixture finding\n')
             from tests.helpers import publish_fixture_review
             publish_fixture_review(self.repo, reviewer, raw.read_text())
-            report = raw.with_name(layer + '-triage.json')
-            report.write_text(json.dumps({'reviewer': reviewer, 'findings_file': raw.relative_to(self.repo).as_posix(),
-                'findings': [{'id': 'finding-1', 'verdict': 'false', 'disposition': 'reject', 'evidence': 'Inspected source'}]}))
-            from tests.helpers import bind_fixture_finding_content
-            bind_fixture_finding_content(self.repo, report)
+            rc, drafted = self.run_cli('sdd', 'review', 'draft', '--layer', layer)
+            self.assertEqual(0, rc, drafted)
+            report = self.repo / drafted['report']
+            value = json.loads(report.read_text())
+            value['findings'][0].update(verdict='false', disposition='reject', evidence='Inspected source')
+            report.write_text(json.dumps(value))
             reports[layer] = report
         return reports
 
@@ -86,15 +87,18 @@ class RoundIntegrity(RepairCase):
         work = self.read_work(self.wid)
         self.assertNotIn('second', work['sdd']['native_reviews'])
         self.assertIn(before['second']['id'], [entry['review']['id'] for entry in work['sdd']['native_review_history']])
-        report = reports['blind-hunter']
-        data = json.loads(report.read_text())
-        data['reviewer'] = reviewer
-        report.write_text(json.dumps(data))
         from tests.helpers import publish_fixture_review
-        publish_fixture_review(self.repo, reviewer, (self.repo / data['findings_file']).read_text())
+        publish_fixture_review(self.repo, reviewer, '- Actual fixture finding\n')
+        rc, drafted = self.run_cli('sdd', 'review', 'draft', '--layer', 'blind-hunter')
+        self.assertEqual(0, rc, drafted)
+        report = self.repo / drafted['report']
+        data = json.loads(report.read_text())
+        data['findings'][0].update(verdict='false', disposition='reject', evidence='Inspected source')
+        report.write_text(json.dumps(data))
         self.classify('blind-hunter', report)
-        final = report.with_name('remaining-final.json')
-        final.write_bytes(report.read_bytes())
+        rc, drafted = self.run_cli('sdd', 'review', 'resolution-draft', '--layer', 'blind-hunter')
+        self.assertEqual(0, rc, drafted)
+        final = self.repo / drafted['report']
         rc, out = self.run_cli('sdd', 'review', 'submit', '--layer', 'blind-hunter', '--report', final.relative_to(self.repo))
         self.assertEqual(0, rc, out)
         self.assertTrue(review_state(self.repo, self.read_work(self.wid), cao.code_snapshot)['ready'])
@@ -122,7 +126,8 @@ class RoundIntegrity(RepairCase):
     def test_oneshot_low_reject_classifies_and_submits(self):
         report=self.running();data=json.loads(report.read_text());data['findings'][0]['verdict']='low';report.write_text(json.dumps(data))
         rc,out=self.run_cli('sdd','review','classify','--layer','blind-hunter','--report',report.relative_to(self.repo));self.assertEqual(0,rc,out)
-        final=report.with_name('final.json');final.write_text(json.dumps(data))
+        rc,drafted=self.run_cli('sdd','review','resolution-draft','--layer','blind-hunter');self.assertEqual(0,rc,drafted)
+        final=self.repo/drafted['report']
         rc,out=self.run_cli('sdd','review','submit','--layer','blind-hunter','--report',final.relative_to(self.repo));self.assertEqual(0,rc,out)
 
     def test_inactive_record_does_not_block_submit(self):
@@ -167,8 +172,9 @@ class RoundIntegrity(RepairCase):
         self.assertTrue(dispatch_patch_state(self.repo, self.read_work(self.wid), cao.code_snapshot)['ready'])
         (self.repo / 'product.py').write_text('value = 2\n')
         for layer, report in reports.items():
-            final = report.with_name(layer + '-final.json')
-            final.write_bytes(report.read_bytes())
+            rc, drafted = self.run_cli('sdd', 'review', 'resolution-draft', '--layer', layer)
+            self.assertEqual(0, rc, drafted)
+            final = self.repo / drafted['report']
             rc, out = self.run_cli('sdd', 'review', 'submit', '--layer', layer, '--report', final.relative_to(self.repo))
             self.assertEqual(0, rc, out)
         self.assertTrue(review_state(self.repo, self.read_work(self.wid), cao.code_snapshot)['ready'])
@@ -202,8 +208,9 @@ class RoundIntegrity(RepairCase):
             self.assertIn('restart', out['state']['next'])
             self.assertFalse(dispatch_patch_state(self.repo, self.read_work(self.wid), cao.code_snapshot)['ready'])
             path.write_bytes(original)
-        final = report.with_name('final.json')
-        final.write_bytes(report.read_bytes())
+        rc, drafted = self.run_cli('sdd', 'review', 'resolution-draft', '--layer', 'blind-hunter')
+        self.assertEqual(0, rc, drafted)
+        final = self.repo / drafted['report']
         rc, out = self.run_cli('sdd', 'review', 'submit', '--layer', 'blind-hunter', '--report', final.relative_to(self.repo))
         self.assertEqual(0, rc, out)
         original = final.read_bytes()

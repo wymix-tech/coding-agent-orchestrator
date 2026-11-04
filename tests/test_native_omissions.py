@@ -97,7 +97,7 @@ class NativeOmissionTests(RepairCase):
         self.setup_oneshot();report=self.review()
         (self.repo/'product.py').write_text('value = 2\n')
         self.assertEqual(self.run_cli('verify')[1]['error'],'NATIVE_REVIEW_STALE')
-        self.review();report.write_text(report.read_text()+'\n')
+        report=self.review();report.write_text(report.read_text()+'\n')
         self.assertEqual(self.run_cli('verify')[1]['error'],'NATIVE_REVIEW_STALE')
 
     def test_changed_native_instructions_invalidates_review(self):
@@ -132,7 +132,7 @@ class NativeOmissionTests(RepairCase):
         complete_acceptance(self.repo, lambda repo, *args: self.run_cli(*args), prepare_only=True)
         self.review();self.assertEqual(self.run_cli('verify')[0],0)
         subprocess.run(['git','init','-q'],cwd=self.repo,check=True)
-        (self.repo/'.git/info/exclude').write_text('__pycache__/\n*.py[cod]\n')
+        (self.repo/'.git/info/exclude').write_text('__pycache__/\n*.py[cod]\n_bmad-output/cao-reviews/\n')
         self.assertEqual(self.run_cli('done')[1]['reason'],'NATIVE_SPEC_UNTRACKED')
         subprocess.run(['git','add','-A'],cwd=self.repo,check=True)
         subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-qm','feat: fixture'],cwd=self.repo,check=True)

@@ -178,7 +178,7 @@ def begin_review(repo, work, args, identity):
         work['sdd'].setdefault('native_review_history', []).append({'layer': args.layer, 'review': existing, 'replacement_reason': getattr(args, 'restart_reason', None) or 'explicit restart'})
     run = existing if reused else {"id": new_id("review"), "status": "running", "inputs": inputs,
            "input_sha256": native_digest(inputs), "model": args.model,
-           "task_binding_version": 1, "finding_binding_version": 1, "resolution_binding_version": 1, "layer": args.layer,
+           "report_registry_version": 1, "task_binding_version": 1, "finding_binding_version": 1, "resolution_binding_version": 1, "layer": args.layer,
            "round_id": proposed['round_id'],
            "model_source": model_source,
            "existing_session_ids": [session['id'] for session in list_sessions(repo)],
@@ -338,6 +338,8 @@ def prepare_batch(repo, work, args, identity):
             atomic_json(repo_file(repo, run['input_manifest']['path']), manifest)
         report = root / 'report.json'
         if not report.exists():
+            from scripts.review_report_registry import register
+            register(repo, work, layer, str(report), 'triage', source='prepare')
             atomic_json(report, {'run_id': run['id'], 'input_sha256': run['input_sha256'],
                                  'reviewer': (run.get('execution_binding') or {}).get('reviewer'),
                                  'findings_file': (root / 'findings.md').relative_to(repo).as_posix(),
@@ -410,7 +412,7 @@ def draft_report(repo, work, layer, source=None):
         from scripts.review_resume import canonical_source
         source = canonical_source(repo, work, layer)
     raw = provider_artifact(repo, source, bmad_output_dirs(repo))
-    validate_source(repo, run, raw)
+    selected_output = validate_source(repo, run, raw)
     findings = load_findings(raw)
     ids = [item.get('id') for item in findings]
     if any(not isinstance(item, str) or not item for item in ids) or len(set(ids)) != len(ids):
@@ -418,11 +420,16 @@ def draft_report(repo, work, layer, source=None):
     root = bundle_root(repo, work, layer, run)
     root.mkdir(parents=True, exist_ok=True)
     path = root / 'report.json'
-    if path.exists() and json.loads(path.read_text()).get('findings'):
+    from scripts.review_report_registry import register
+    register(repo, work, layer, str(path), 'triage', source='draft')
+    if (path.exists() and json.loads(path.read_text()).get('findings')
+            and json.loads(path.read_text()).get('findings_file') == raw.relative_to(repo).as_posix()):
         return {'ok': True, 'status': 'existing', 'report': path.relative_to(repo).as_posix(), 'next': 'Preserve existing judgments; classify this report when complete.'}
     report = {'run_id': run['id'], 'input_sha256': run['input_sha256'], 'reviewer': binding['reviewer'],
               'findings_file': raw.relative_to(repo).as_posix(), 'source_sha256': hashlib.sha256(raw.read_bytes()).hexdigest(), 'intent_conflicts': [],
               'findings': [{'id': item['id'], 'content_sha256': native_digest(item), 'verdict': None, 'disposition': None, 'evidence': ''} for item in findings]}
+    if selected_output and selected_output.get('event_id'):
+        report['source_event_id'] = selected_output['event_id']
     atomic_json(path, report)
     return {'ok': True, 'report': path.relative_to(repo).as_posix(), 'findings': findings,
             'source_sha256': hashlib.sha256(raw.read_bytes()).hexdigest(),

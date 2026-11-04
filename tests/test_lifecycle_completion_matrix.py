@@ -48,13 +48,17 @@ class SetupRecovery(unittest.TestCase):
             self.assertEqual('passed', setup.check(self.repo, 'root', 'dead-run')['status'])
         self.assertEqual('abandoned', setup.read(path)['history'][0]['status'])
 
-    def test_plan_and_apply_cannot_hide_preexisting_generated_source(self):
+    def test_plan_and_apply_cannot_hide_explicit_source_in_output(self):
         raw = self.plan()
         raw.update(outputs=['dist/'], generated_output_suffixes={'dist/': ['.js']})
         plan = setup.normalize_plan(self.repo, 'root', raw)
         atomic_json(setup.scope_path(self.repo, 'root'), {'plan': plan})
         (self.repo / 'dist').mkdir()
         (self.repo / 'dist/owned.js').write_text('user source')
+        from scripts.cao_runtime import config
+        cfg = config(self.repo)
+        cfg.setdefault('rules', {})['files'] = ['dist/owned.js']
+        atomic_json(self.repo / '.orchestrator/config.json', cfg)
         with self.assertRaisesRegex(ValueError, 'SCOPE_PROTECTED'):
             setup.apply(self.repo, 'root')
         self.assertFalse((self.repo / 'pyproject.toml').exists())

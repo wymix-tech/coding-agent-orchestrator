@@ -95,6 +95,21 @@ class ArchitectureTests(ArchitectureFixture, unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'REVISION_CONFLICT'):
                 arch.accept(self.repo, 'root', 'evidence', arch.sha(''))
 
+    def test_apply_uses_human_readable_bound_option_without_retyping_rule_id(self):
+        from scripts.project_sources import observe_question
+        event = {'tool_name': 'ask_user_question', 'toolCallId': 'architecture-choice'}
+        observe_question(self.repo, {**event, 'input': {'questions': [{
+            'question': '选择架构', 'options': [{'label': '模块化 DDD',
+            'description': 'spring-boot-modular-ddd'}]}]}}, 'pre_tool', 'pi', 's')
+        observe_question(self.repo, {**event, 'details': {'answers': [
+            {'selectedLabel': '模块化 DDD'}]}}, 'post_tool', 'pi', 's')
+        evidence_file = next((self.repo / arch.ROOT / 'evidence').glob('user-*.json'))
+        evidence = json.loads(evidence_file.read_text())
+        arch.draft(self.repo, 'root', 'spring-boot-modular-ddd', {'source_root': 'src', 'test_root': 'tests'})
+        result = arch.accept(self.repo, 'root', evidence['id'], arch.sha(''))
+        self.assertEqual('accepted', result['status'])
+        self.assertTrue(arch.state(self.repo, ['root'], required=True)['ready'])
+
     def test_input_grants_exclude_accepted_state(self):
         self.assertTrue(arch.writable_input(self.repo, '.orchestrator/project/architecture-inputs/root.md'))
         self.assertFalse(arch.writable_input(self.repo, str(arch.scope_file('root'))))

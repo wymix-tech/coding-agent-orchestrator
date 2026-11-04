@@ -51,7 +51,7 @@ def scaffold(rule, identity):
         {'path': 'src/main/java/' + ns.replace('.', '/') + '/Application.java', 'purpose': 'entry',
          'content': 'package ' + ns + ';\n\nimport org.springframework.boot.SpringApplication;\nimport org.springframework.boot.autoconfigure.SpringBootApplication;\n\n@SpringBootApplication\npublic class Application {\n    public static void main(String[] args) {\n        SpringApplication.run(Application.class, args);\n    }\n}\n'},
         {'path': 'src/test/java/' + ns.replace('.', '/') + '/ApplicationTests.java', 'purpose': 'test',
-         'content': 'package ' + ns + ';\n\nimport org.junit.jupiter.api.Test;\nimport org.springframework.boot.test.context.SpringBootTest;\n\n@SpringBootTest\nclass ApplicationTests {\n    @Test\n    void contextLoads() {\n    }\n}\n'}]
+         'content': 'package ' + ns + ';\n\nimport org.junit.jupiter.api.Test;\nimport org.springframework.boot.test.context.SpringBootTest;\n\n@SpringBootTest\nclass ApplicationTests {\n    @Test\n    void contextLoads() {\n        org.junit.jupiter.api.Assertions.assertEquals("' + java + '", System.getProperty("java.specification.version").replaceFirst("^1[.]", ""), "Run tests with the selected JDK");\n    }\n}\n'}]
     if rule == 'java-maven':
         properties = '<java.version>' + java + '</java.version>'
         if junit != '5':

@@ -8,6 +8,9 @@ After `review begin`, pass its `reviewer_start` command to a new independent sam
 Read for a BMAD oneshot review action, for any CAO quality profile.
 Follow EVERY active Review layer and Classify step in the actual rendered
 `step-oneshot.md`; a route-bound primary SPEC also identifies these obligations.
+Complete its Implement section and native checks before preparing code reviewers.
+Initial `next`/SPEC binding may return `NATIVE_IMPLEMENTATION_CONTINUE`; that
+preserves native execution order and does not waive review before completion.
 
 Prefer batch `cao sdd review prepare` to create all tickets and report paths before
 launching reviewers. Read [conformance and knowledge](conformance-knowledge.md) for
@@ -27,6 +30,14 @@ handoff. Current native evidence is reused; CAO does not add another code review
    with `cao sdd review submit --layer <active-layer> --report <provider-report.json>`.
 
 ## Submit report fields
+
+Use `review resolution-draft` after classification and repairs. Its generated
+file contains `repair_guidance.verification_examples` for test/static/manual
+checks, exact `available_changes` hashes, and recorded `available_executions`.
+Manual inspection references the actual inspected file; test/static checks
+reference a fresh observed execution report. Fill real assertions and observations
+in `resolutions`; examples and an empty draft do not certify a repair. Preserve
+the frozen `findings` judgments and use only this Work's identities and hashes.
 
 | Field | Value |
 | --- | --- |

@@ -336,6 +336,22 @@ sys.exit(p.returncode)
         self.check('project', 'context', 'set', '--language', 'Python', '--build-tool', 'setuptools',
                    '--test-framework', 'unittest', '--source', 'user-specified', '--evidence', evidence[0]['id'])
 
+    def test_bound_confirmation_authorizes_only_the_proposed_namespace(self):
+        from scripts.project_sources import user_evidence
+        event = {'session_id': 's', 'tool_name': 'ask_user_question', 'toolCallId': 'namespace-question'}
+        self.check('host-event', '--host', 'pi', payload={**event, 'event': 'pre_tool',
+                   'input': {'questions': [{'question': '确认 namespace？', 'options': [
+                       {'label': '确认', 'description': '使用 com.test.demo'}]}]}})
+        self.check('host-event', '--host', 'pi', payload={**event, 'event': 'post_tool',
+                   'details': {'answers': [{'selectedLabel': '确认'}]}})
+        ref = self.check('project', 'inspect')['user_evidence'][0]['id']
+        self.assertEqual(['namespace'], user_evidence(self.repo, ref, {'namespace': 'com.test.demo'})['covered_fields'])
+        with self.assertRaisesRegex(ValueError, 'FIELD_NOT_COVERED'):
+            user_evidence(self.repo, ref, {'namespace': 'com.other.demo'})
+        plain = observe_prompt(self.repo, '确认', 'pi', 's')
+        with self.assertRaisesRegex(ValueError, 'FIELD_NOT_COVERED'):
+            user_evidence(self.repo, plain, {'namespace': 'com.test.demo'})
+
     def test_unbound_question_result_does_not_supply_choices(self):
         self.check('host-event', '--host', 'pi', payload={'event': 'post_tool', 'session_id': 's',
                    'tool_name': 'ask_user_question', 'toolCallId': 'unseen',

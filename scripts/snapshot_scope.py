@@ -111,50 +111,33 @@ def _protected(cfg: dict, relative: str, generated_suffixes=()) -> bool:
     return any(fnmatch.fnmatchcase(path_key(relative), path_key(pattern)) for pattern in [*rules, *requirements])
 
 
-def _copied_resource(repo: Path, candidate: Path, scope: dict, tracked: set[str]) -> bool:
-    """Recognize conventional JVM resource copies, including stale/filtered copies.
-
-    Only called inside a declared output tree of an existing JVM build. Real
-    resource sources remain snapshot inputs. Conventional config copies may
-    outlive a deleted source until the next clean, so they cannot require that
-    every original still exists. Other source-like files need a real counterpart.
-    Keep this compatible with existing project baselines (no reconfiguration).
-    """
-    layouts = ((('target', 'classes'), ('src', 'main', 'resources'), ('pom.xml',)),
-               (('target', 'test-classes'), ('src', 'test', 'resources'), ('pom.xml',)),
-               (('build', 'resources', 'main'), ('src', 'main', 'resources'), ('build.gradle', 'build.gradle.kts')),
-               (('build', 'resources', 'test'), ('src', 'test', 'resources'), ('build.gradle', 'build.gradle.kts')))
-    parts = candidate.relative_to(repo).parts
-    for output, source, manifests in layouts:
-        for offset in range(len(parts) - len(output)):
-            if parts[offset:offset + len(output)] != output:
-                continue
-            module = repo.joinpath(*parts[:offset])
-            if not any((module / name).is_file() for name in manifests):
-                continue
-            original = module.joinpath(*source, *parts[offset + len(output):])
-            # Links must go through the ordinary snapshot link guard, never this
-            # exemption. A source excluded as a cache/output cannot back a copy.
-            if any(p.is_symlink() for p in (original, *original.parents) if p != repo and p.is_relative_to(repo)):
-                continue
-            resource_format = candidate.suffix.lower() in {'.yml', '.yaml', '.properties', '.xml', '.json'}
-            if ((original.is_file() or resource_format) and candidate.is_file()
-                    and not excluded_input(original.relative_to(repo).as_posix(), scope, tracked)):
-                return True
-    return False
-
-
 def validate_scope(repo: Path, cfg: dict, tracked: set[str] | None = None, protected=()) -> dict:
     """Reject unsafe declarations before pruning; tracked inputs override exclusions."""
+    repo = repo.resolve()
     declaration = scope_config(cfg)
     tracked = git_inputs(repo) if tracked is None else tracked
-    tracked_keys = {path_key(name) for name in tracked}
     from scripts.cao_provider_workflows import workflow_command_identities
     from scripts.cao_runtime import verification_scripts
 
     protected = set(protected)
-    for script in verification_scripts(cfg):
-        for identity in workflow_command_identities(script["command"]):
+    # Explicit input identities override generated-output declarations, even
+    # before the inputs exist. Architecture roots are repository-relative.
+    rules = (cfg.get('rules') or {}).get('files') or []
+    requirements = (cfg.get('sdd') or {}).get('requirement_globs', DEFAULT_CONFIG['sdd']['requirement_globs'])
+    patterns = [*rules, *requirements]
+    protected.update(p for p in patterns if not any(c in p for c in '*?['))
+    from scripts.project_architecture import DIRECTORY, parse
+    architecture = repo / DIRECTORY
+    if architecture.is_dir():
+        for contract in architecture.glob('**/SKILL.md'):
+            meta = parse(contract.read_text(encoding='utf-8'))
+            for root in meta.get('source_roots', []) + meta.get('test_roots', []):
+                protected.add(root.rstrip('/') + '/')
+
+    commands = [script['command'] for script in verification_scripts(cfg)]
+    commands.extend(((cfg.get('verification') or {}).get('materialized_commands') or {}).values())
+    for command in commands:
+        for identity in workflow_command_identities(command):
             path = Path(identity)
             path = path if path.is_absolute() else repo / path
             lexical = Path(os.path.abspath(path))
@@ -177,9 +160,12 @@ def validate_scope(repo: Path, cfg: dict, tracked: set[str] | None = None, prote
                 raise ValueError("SNAPSHOT_SCOPE_EXTERNAL: " + value)
             if path.is_dir() and not value.endswith("/"):
                 raise ValueError("SNAPSHOT_SCOPE_INVALID: directories require trailing /: " + value)
-            if _protected(cfg, relative) or any(covers(value, item) for item in protected):
+            if _protected(cfg, relative, SOURCE_SUFFIXES if kind == "outputs" else ()):
                 raise ValueError("SNAPSHOT_SCOPE_PROTECTED: " + value)
-            # Validate existing untracked inputs in declared output trees too. Limit traversal.
+            for item in sorted(protected):
+                if covers(value, item.rstrip('/')) or (item.endswith('/') and covers(item, relative)):
+                    raise ValueError("SNAPSHOT_SCOPE_PROTECTED: " + value + " conflicts with explicit input " + item)
+            # Inspect explicit identities and links, never infer source from suffix.
             if kind == "outputs" and value.endswith("/") and path.is_dir():
                 count = 0
                 def fail(exc):
@@ -193,10 +179,9 @@ def validate_scope(repo: Path, cfg: dict, tracked: set[str] | None = None, prote
                         if candidate.is_symlink():
                             raise ValueError("SNAPSHOT_SCOPE_SYMLINK: " + str(candidate))
                         relative_candidate = candidate.relative_to(repo).as_posix()
-                        if (_protected(cfg, relative_candidate, declaration.get('generated_output_suffixes', {}).get(value, []))
-                                and (_protected(cfg, relative_candidate, SOURCE_SUFFIXES)
-                                     or not _copied_resource(repo, candidate, declaration, tracked_keys))):
-                            raise ValueError("SNAPSHOT_SCOPE_PROTECTED: " + str(candidate))
+                        if any(fnmatch.fnmatchcase(path_key(relative_candidate), path_key(pattern)) for pattern in patterns):
+                            raise ValueError("SNAPSHOT_SCOPE_PROTECTED: " + value + " conflicts with explicit input " + relative_candidate)
+
             if kind == "outputs" and any(covers(value, item) for item in tracked):
                 raise ValueError("SNAPSHOT_OUTPUT_TRACKED_INPUT: " + value)
     return declaration

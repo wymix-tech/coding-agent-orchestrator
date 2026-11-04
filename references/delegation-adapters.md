@@ -12,11 +12,25 @@ format. `--agent-definition` inspects that specific format, not every plugin's
 configuration. Independent reviewers must still use the CAO host adapter.
 
 `cao delegation register --manifest <repo-relative-json>` records a declarative
-adapter. `cao delegation show` lists registered contracts. Then use
+adapter. During pending review, use `cao delegation register --manifest-json '<contract-json>'`
+to validate and save the same contract without a preparatory file write. The two
+input options are mutually exclusive. Use a literal JSON argument with proper
+shell quoting; pipelines, `/dev/stdin`, and `--manifest -` are not supported.
+Do not invent plugin fields such as `operation: dispatch`: inspect the actual
+installed tool schema. For a single-call tool, a match such as `agent: reviewer`
+can identify the explicitly selected agent without adding unsupported fields.
+
+`cao delegation show` lists registered contracts. Then use
 `cao delegation launch --plugin <id> --agent <installed-agent> --work <id>` to
 obtain the exact tool name and input to execute. It emits only unbound, running
 review layers; retain existing bindings when resuming. All final outputs must
 be collected before classification. CAO never silently launches a plugin.
+
+Use `cao delegation schema` to inspect supported fields and
+`cao delegation validate --manifest-json '<contract-json>'` to validate a
+contract without writing the registry. Validation confirms the adapter shape;
+it cannot confirm that the named plugin is installed or that the declared
+concurrency matches its actual host behavior.
 
 This is an illustrative contract, **not a shipped or auto-detected Pi plugin**:
 
@@ -55,10 +69,56 @@ For a plugin that exposes one task per call, explicitly select `"task_mode":
 "single"` and omit `tasks_path`. Each generated request places `prompt_field` and
 `agent_field` directly in the request object. `delegation launch` returns a
 `requests` list; execute the requests through that plugin's supported scheduling
-and collect all final outputs. A batch schema remains the default and requires
-an explicit `tasks_path`. Neither schema presumes a workflow facility.
+and collect all final outputs. Use optional `max_calls_per_turn` (integer 1–32)
+to configure a CAO adapter limit. When absent, CAO uses a safety default of 32
+review launch calls per primary user prompt; this does not claim a plugin limit.
+Validation and launch schedules report `limit_source` as `cao_configured_adapter`
+or `cao_safety_default`. The pre-tool hook resets the count only on the next
+primary user prompt, so restarting a review does not reset its budget.
+Accepted launches reserve each work/layer/run/input ticket in the coordinator
+session. Duplicate tickets remain blocked across prompt resets, coordinator
+sessions and adapter changes; already-bound tickets cannot be relaunched.
+A deliberately restarted review has a new ticket. Current product/intent inputs
+must still match the prepared ticket before launch. Rejected requests spend no
+quota. Reservations neither bind reviewer sessions nor prove execution success,
+and generating launch requests is read-only. Host admission requires an observed
+coordinator and reserves the ticket only after deciding to allow the call;
+plugin prompt fields such as `content` do not turn an exact frozen review task
+into a product patch. The launch response includes a
+`schedule` summary. A batch schema remains the default and requires an explicit
+`tasks_path`. Neither schema presumes a workflow facility.
 
 `delegation show`, help, register, launch and decode are CAO control operations
 and remain reachable during pending native review classification. Registration
 never executes the plugin or classifies its review. Frozen prompts must be passed
 verbatim; shortening them after a transport rejection invalidates their contract.
+
+Register and inspect the adapter before creating review tickets when possible.
+If registration is missing after tickets exist, use inline registration and retain
+those tickets. Do not try alternate file writers, encodings, or repository roots
+after a gate rejection. Restarting the host loads changed extensions but does not
+register a delegation contract or bind a reviewer.
+
+CAO appends a frozen input contract to every new layer prompt, including native
+instructions that have no diff placeholder. It identifies the layer's exact diff,
+required content reads and observed phases, authorized instruction files, frozen
+product inventory, and permitted search roots. References to the current working
+tree in native instructions mean that frozen diff. Blind prompts expose no product
+inventory or source claims; edge source access remains gated by the observed diff
+read and the native tracing order; gap inspection stays within its frozen product
+inventory and declared search roots. A root search is not a substitute for reading
+the listed inputs.
+
+Both generated delegation requests and the pre-tool launch gate check the frozen
+package before reviewer creation. Missing required files, unreachable authorized
+inputs, impossible phases, or inconsistent prompt hashes return
+`NATIVE_REVIEW_CONTEXT_PREFLIGHT` with the conflicting path or phase and reason.
+Correct the package preparation inputs before launching. Adapters map only task
+and transport fields; manual and external-session reviewers use the same frozen
+`prompt_file` verbatim. Existing prompt packages retain their original bytes.
+
+Review output continuity is keyed by CAO ticket and the observed reviewer session,
+not by a plugin run ID or agent name. A plugin may return a new transport run ID
+when resuming, but must preserve provable session identity. Resume tasks must name
+the exact missing inputs and require rechecking and returning complete findings.
+Do not restart a reviewer merely because a confirmation message followed findings.

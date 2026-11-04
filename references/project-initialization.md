@@ -21,7 +21,13 @@ in provider outputs. Existing products are reused and active Work retains progre
    Repeat until ready. Reuse saved answers after restart. Do not invent a bundle
    of names, group IDs or namespaces and ask for blanket acceptance; do not ask
    users to type JSON or internal field strings. Explain derived package/path
-   suggestions and confirm them individually. For another stack, use
+   suggestions and confirm them individually. Use a request-bound question option
+   whose label or description contains the exact proposed value (for example,
+   label `确认`, description `使用 com.test.demo`). Its selected answer preserves
+   that value as evidence; do not require the user to retype it. An unbound plain
+   `确认` cannot authorize an unstored proposal. For architecture choices, expose
+   a human-readable option and put the exact rule ID in its description instead
+   of requiring users to type internal rule names. For another stack, use
    `--rule explicit --fields <field>` repeatedly to declare its ordered fields.
    Obtain each host-observed evidence ID from project inspect. Draft automatically
    reuses the collected values and per-field evidence for built-in and explicit
@@ -136,3 +142,14 @@ Do not infer DDD merely from Spring Boot. Plans must place files by responsibili
 provider review must cite applicable ARCH rule IDs and assess semantic boundaries.
 Resume, switching and child agents preserve the Work architecture binding. Changed
 rules require reviewed `project bind --refresh`; never reset Work progress.
+
+Generated Java baseline tests assert the selected Java specification version.
+A compiler release target alone does not prove runtime compatibility. Run Maven
+with the selected JDK (`JAVA_HOME`/`PATH`) or configure an explicit test toolchain;
+Gradle scaffolds use the selected Java toolchain. Do not change the chosen version
+or remove the runtime assertion merely to accept a different local JDK. Existing
+Java scopes compare their accepted `language` version with `java -version` during
+project baseline checks. A mismatch blocks baseline acceptance and asks for the
+accepted JDK or an explicit Maven/Gradle toolchain; CAO never switches runtimes.
+The probe observes PATH Java, so confirm the actual runner/toolchain version in
+test output when it can differ from that executable.

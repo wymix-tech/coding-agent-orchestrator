@@ -4,6 +4,26 @@ import re
 from copy import deepcopy
 
 REGISTRY = '.orchestrator/delegation-adapters.json'
+SAFETY_CALL_LIMIT = 32
+
+
+def call_limit(row):
+    return {'max_calls_per_turn': row.get('max_calls_per_turn', SAFETY_CALL_LIMIT),
+            'limit_source': 'cao_configured_adapter' if 'max_calls_per_turn' in row else 'cao_safety_default'}
+
+
+def schema_document():
+    return {'version': 1,
+            'required_fields': ['plugin', 'tool', 'task_mode', 'prompt_field', 'agent_field',
+                                'blocking_path', 'blocking_value', 'match'],
+            'conditional_fields': {'task_mode=batch': ['tasks_path']},
+            'optional_fields': ['request', 'result_fields', 'forbidden_task_fields', 'max_calls_per_turn'],
+            'constraints': {'task_mode': ['single', 'batch'], 'max_calls_per_turn': 'optional integer 1..32; absent uses CAO safety default 32',
+                            'match': 'nonempty exact path/value map; exactly one adapter must match',
+                            'blocking_path': 'must equal blocking_value for native review launches'},
+            'example': {'version': 1, 'plugin': 'installed-plugin-id', 'tool': 'subagent',
+                        'task_mode': 'single', 'prompt_field': 'task', 'agent_field': 'agent',
+                        'blocking_path': 'async', 'blocking_value': False, 'match': {'agent': 'reviewer'}}}
 
 
 def get(value, path):
@@ -51,6 +71,9 @@ def validate(row):
         raise ValueError('DELEGATION_MATCH_VALUE_INVALID')
     if not isinstance(row.get('forbidden_task_fields', []), list):
         raise ValueError('DELEGATION_FORBIDDEN_FIELDS_INVALID')
+    limit = row.get('max_calls_per_turn', SAFETY_CALL_LIMIT)
+    if type(limit) is not int or not 1 <= limit <= 32:
+        raise ValueError('DELEGATION_CALL_LIMIT_INVALID: max_calls_per_turn must be an integer from 1 to 32')
     for key in [*([row['tasks_path']] if row.get('task_mode') != 'single' else []), *row['match'], *row.get('result_fields', {}).values(), *row.get('forbidden_task_fields', [])]:
         if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*', key):
             raise ValueError('DELEGATION_FIELD_PATH_INVALID')
@@ -88,12 +111,21 @@ def normalize(repo, tool, payload):
 
 
 def command(args):
+    if args.delegation_action == 'schema':
+        print(json.dumps({'ok': True, **schema_document()}, ensure_ascii=False))
+        return 0
+    if args.delegation_action == 'validate':
+        row = validate(json.loads(args.manifest_json))
+        print(json.dumps({'ok': True, 'effective': {**row, **call_limit(row)},
+                          'authority': 'schema-valid only; does not prove plugin installation'}, ensure_ascii=False))
+        return 0
     from scripts.cao_runtime import repo_root
     from scripts.state_store import atomic_json, repo_transaction
     from scripts.path_guard import repo_file
     repo = repo_root(args.repo)
     if args.delegation_action == 'register':
-        row = validate(json.loads(repo_file(repo, args.manifest).read_text()))
+        inline = getattr(args, 'manifest_json', None)
+        row = validate(json.loads(inline if inline is not None else repo_file(repo, args.manifest).read_text()))
         with repo_transaction(repo):
             rows = [r for r in registry(repo) if r['plugin'] != row['plugin']]
             atomic_json(repo / REGISTRY, rows + [row])
@@ -141,7 +173,12 @@ def command(args):
                     error = launch_guard(repo, work, {'toolName': row['tool'], 'input': request})
                     if error:
                         raise ValueError(error)
+            limit = row.get('max_calls_per_turn', SAFETY_CALL_LIMIT)
             output = {'ok': True, 'plugin': row['plugin'], 'tool': row['tool'], 'input': requests[0] if len(requests) == 1 else None, 'requests': requests,
-                      'next': 'Execute this request using the selected installed plugin. Collect all final outputs; resume existing bindings rather than relaunching them.'}
+                      'schedule': {'mode': 'serial' if limit == 1 else 'bounded_parallel',
+                                   **call_limit(row), 'request_count': len(requests)},
+                      'next': ('Execute at most ' + str(limit) + ' request(s) per primary prompt under the ' +
+                               ('CAO configured adapter limit. ' if 'max_calls_per_turn' in row else 'CAO safety default. ') +
+                               'Collect all final outputs; resume existing bindings rather than relaunching them.')}
     print(json.dumps(output))
     return 0

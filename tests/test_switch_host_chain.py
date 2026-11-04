@@ -191,6 +191,24 @@ class SwitchHostChain(unittest.TestCase):
                 host_event(Namespace(repo=str(self.repo), host='pi'))
             self.assertEqual('allow', json.loads(out.getvalue())['decision'])
 
+    def test_inline_adapter_registration_roundtrips_while_classification_blocks_writes(self):
+        import shlex
+        from scripts.delegation_adapters import REGISTRY
+        row = {'version': 1, 'plugin': 'observed-single', 'tool': 'subagent',
+               'match': {'agent': 'reviewer'}, 'task_mode': 'single',
+               'prompt_field': 'task', 'agent_field': 'agent',
+               'blocking_path': 'async', 'blocking_value': False}
+        contract = json.dumps(row)
+        command = f'{ROOT / "cao"} delegation register --manifest-json {shlex.quote(contract)}'
+        with patch('scripts.cao_host_events.dispatch_patch_state', return_value={
+                'ready': False, 'reason': 'NATIVE_REVIEW_CLASSIFY_REQUIRED'}):
+            self.assertEqual('allow', self.hook('pre_tool', toolName='bash',
+                toolCallId='inline-adapter', input={'command': command})['decision'])
+        rc, result = self.f.run_cli('delegation', 'register', '--manifest-json', contract)
+        self.assertEqual(0, rc, result)
+        self.assertEqual([row], json.loads((self.repo / REGISTRY).read_text()))
+        self.hook('post_tool', toolName='bash', toolCallId='inline-adapter', input={'command': command})
+
     def test_compact_preview_preserves_full_snapshot_on_request(self):
         rc, small = self.f.run_cli('switch', '--to', self.target, '--check')
         rc2, full = self.f.run_cli('switch', '--to', self.target, '--check', '--full-json')

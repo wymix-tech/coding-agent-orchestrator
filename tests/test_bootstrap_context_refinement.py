@@ -144,6 +144,32 @@ class ContextRefinement(unittest.TestCase):
         self.assertIn('PROJECT_CHANGE_REQUIRED', error['error'])
         self.assertEqual('migration_work', error['recovery']['owner'])
 
+    def test_identity_guidance_supports_confirmation_without_retyping_values(self):
+        result = self.call('project', 'setup', 'identity', '--rule', 'java-maven')
+        self.assertIn('request-bound question', result['next'])
+        self.assertIn('exact proposed value', result['next'])
+        self.assertNotIn('enter only', result['next'])
+
+    def test_generated_java8_baseline_normalizes_legacy_specification_version(self):
+        identity = {key: value for key, value in self.answers.items() if key != 'framework_version'}
+        identity.update(java_version='8', junit_version='5.11.3')
+        raw = scaffold('java-maven', identity)
+        test = next(f['content'] for f in raw['files'] if f['purpose'] == 'test')
+        self.assertIn('assertEquals("8",', test)
+        self.assertIn('.replaceFirst("^1[.]", "")', test)
+
+    def test_generated_java_tests_enforce_selected_runtime(self):
+        for framework in (None, 'Spring Boot'):
+            identity = dict(self.answers)
+            if framework is None:
+                identity.pop('framework_version')
+                identity['junit_version'] = '5.11.3'
+            for rule in ('java-maven', 'java-gradle'):
+                raw = scaffold(rule, identity, framework=framework)
+                test = next(f['content'] for f in raw['files'] if f['purpose'] == 'test')
+                self.assertIn('System.getProperty("java.specification.version")', test)
+                self.assertIn('assertEquals("17",', test)
+
     def test_version_generation_is_not_a_dependency_release(self):
         identity = {k: v for k, v in self.answers.items() if k != 'framework_version'}
         for rule in ('java-maven', 'java-gradle'):

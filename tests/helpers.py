@@ -152,12 +152,16 @@ def fixture_native_review(repo, run, wid=None, reviewer_cli=None):
         findings=subprocess.check_output([sys.executable,str(script),str(repo)],text=True)
     raw=directory/'findings.md';raw.write_text(findings)
     publish_fixture_review(repo, reviewer, findings, reviewer_cli)
-    report=directory/'report.json'
-    report.write_text(json.dumps({'run_id':ticket['id'],'input_sha256':ticket['input_sha256'],
-        'reviewer':reviewer,
-        'findings_file':raw.relative_to(repo).as_posix(),'findings':[{'id':'finding-1','verdict':'false','disposition':'reject',
-        'evidence':'A separate local Python process inspected the fixture directory; this fixture does not assert expert semantic review.'}]}))
-    bind_fixture_finding_content(repo, report)
+    draft_args = ['sdd', 'review', 'draft', '--layer', 'blind-hunter']
+    if wid: draft_args += ['--work', wid]
+    rc, draft = run(repo, *draft_args)
+    assert rc == 0, draft
+    report = repo / draft['report']
+    value = json.loads(report.read_text())
+    for finding in value['findings']:
+        finding.update(verdict='false', disposition='reject',
+            evidence='A separate local Python process inspected the fixture directory; this fixture does not assert expert semantic review.')
+    report.write_text(json.dumps(value))
     args=['sdd','review','submit','--layer','blind-hunter','--report',report.relative_to(repo).as_posix()]
     if wid:args+=['--work',wid]
     rc,out=run(repo,*args);assert rc==0,out
@@ -239,6 +243,31 @@ def publish_fixture_review(repo, reviewer, text, reviewer_cli=None):
     payload = {'event': 'turn_end', 'kind': 'subagent', 'subagent_id': reviewer['session_id'],
                'last_assistant_message': text}
     launcher = [str(reviewer_cli)] if reviewer_cli else [sys.executable, str(pathlib.Path(__file__).resolve().parents[1] / 'scripts/cao.py')]
+    # Synthetic reviewers perform real frozen-input reads before publishing.
+    # Missing-read tests use explicit host events instead of this complete fixture.
+    from scripts.cao_work_store import load_index, load_work
+    from scripts.cao_sessions import load_session
+    from scripts.review_packages import policy
+    session = load_session(pathlib.Path(repo), reviewer['session_id'], host='pi') or {}
+    ticket = session.get('review_ticket') or {}
+    wid = load_index(pathlib.Path(repo)).get('active_work')
+    work = load_work(pathlib.Path(repo), wid) if wid else {}
+    run = (work.get('sdd', {}).get('native_reviews') or {}).get(ticket.get('layer')) or {}
+    package = policy(pathlib.Path(repo), run, check_claims=False) if run.get('context_package') else None
+    if package:
+        names = list(package.get('required_reads', []))
+        if 'product_content_observed' in package.get('required_phases', []) and package.get('product_paths'):
+            names.append(package['product_paths'][0])
+        for index, name in enumerate(dict.fromkeys(names)):
+            body = (pathlib.Path(repo) / name).read_text()
+            for event in ('pre_tool', 'post_tool'):
+                read_event = {'event': event, 'session_id': reviewer['session_id'],
+                              'tool_name': 'read', 'toolCallId': 'fixture-read-' + str(index),
+                              'tool_input': {'path': name}, 'tool_result': body, 'is_error': False}
+                read_result = subprocess.run([*launcher, 'host-event', '--host', 'pi', '--repo', str(repo)],
+                                            input=json.dumps(read_event), text=True, capture_output=True,
+                                            env=env, timeout=30)
+                assert read_result.returncode == 0, (read_result.stdout, read_result.stderr)
     result = subprocess.run([*launcher,
         'host-event', '--host', 'pi', '--repo', str(repo)], input=json.dumps(payload),
         text=True, capture_output=True, env=env, timeout=30)

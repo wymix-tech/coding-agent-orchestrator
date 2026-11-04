@@ -76,5 +76,8 @@ def collect(repo, args):
     return {**record, 'ready': not missing, 'missing_fields': missing,
             'next_field': missing[0] if missing else None,
             'field_guidance': guidance,
-            'next': ('Ask the user to enter only ' + missing[0] + '; wait, then save this answer with project setup identity --field/--value/--evidence. Do not invent defaults or ask for JSON.'
+            'next': ('Ask the user about only ' + missing[0] + '; wait, then save this answer with project setup identity --field/--value/--evidence. '
+                     'For confirmation, use a request-bound question option containing the exact proposed value in its label or description. '
+                     'A selected confirmation preserves that value as evidence; do not require retyping it. '
+                     'Plain unbound confirmation cannot authorize a proposal. Do not invent defaults or ask for JSON.'
                      + ' ' + guidance.get(missing[0], '') if missing else 'All identity answers saved. Run project setup draft; reuse these per-field sources.')}

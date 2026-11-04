@@ -19,7 +19,8 @@ class CliEntryTests(unittest.TestCase):
         self.assertIn('[tool.setuptools.data-files]', project_text)
         self.assertTrue((ROOT / "templates" / "AGENTS.md").is_file())
         self.assertTrue((ROOT / "templates" / "CLAUDE.md").is_file())
-        self.assertFalse((ROOT / "AGENTS.md").exists())
+        from scripts.cao_instructions import instruction_template_dir
+        self.assertEqual(ROOT / "templates", instruction_template_dir())
         self.assertFalse((ROOT / "CLAUDE.md").exists())
         self.assertFalse((ROOT / ".agents").exists())
 

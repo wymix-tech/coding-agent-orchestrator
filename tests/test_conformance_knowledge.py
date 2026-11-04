@@ -118,17 +118,26 @@ class SessionConformance(unittest.TestCase):
             self.assertEqual(child, report['reviewer']['session_id'])
             raw = report_path.parent / 'findings.json'
             raw.write_text('[]')
+            from scripts.review_packages import policy
+            frozen = policy(t.repo, t.work()['sdd']['native_reviews'][layer])
+            required = list(frozen['required_reads'])
+            if 'product_content_observed' in frozen['required_phases']:
+                required.append(frozen['product_paths'][0])
+            for index, name in enumerate(dict.fromkeys(required)):
+                body = (t.repo / name).read_text()
+                for event in ('pre_tool', 'post_tool'):
+                    observed = t.hook(event, session_id=child, kind='subagent', subagent_id=child,
+                                      toolName='read', toolCallId=child + '-read-' + str(index),
+                                      input={'path': name}, tool_result=body, is_error=False)
+                    self.assertEqual('allow', observed['decision'])
             t.hook('turn_end', kind='subagent', subagent_id=child, last_assistant_message='[]')
-            report['findings_file'] = raw.relative_to(t.repo).as_posix()
-            report_path.write_text(json.dumps(report))
-            from tests.helpers import bind_fixture_finding_content
-            bind_fixture_finding_content(t.repo, report_path)
             t.env['PI_SESSION_ID'] = 'primary-fixture'
+            drafted = t.run_cli('sdd', 'review', 'draft', '--layer', layer)
+            package['report'] = drafted['report']
         for package in packages:
             t.run_cli('sdd', 'review', 'import', '--layer', package['layer'], '--report', package['report'])
         for package in packages:
-            report = Path(package['report']).parent / 'resolved.json'
-            t.write(report, json.dumps({'run_id': package['run_id'], 'resolved_ids': []}))
+            report = t.run_cli('sdd', 'review', 'resolution-draft', '--layer', package['layer'])['report']
             t.run_cli('sdd', 'review', 'resolve', '--layer', package['layer'], '--report', str(report))
             remaining = self.prepare('--external-session')['reviews']
             self.assertNotIn(package['layer'], [row['layer'] for row in remaining])
@@ -291,7 +300,8 @@ class CompletionKnowledgeIsolation(unittest.TestCase):
         (t.repo / '_bmad-output/bad-review.json').write_text('{}')
         code, output = t.run_cli('sdd', 'review', 'submit', '--layer', 'blind-hunter', '--report', '_bmad-output/bad-review.json')
         self.assertEqual(2, code, output)
-        self.assertTrue({'$.reviewer', '$.run_id', '$.input_sha256', '$.findings_file'} <= {row['field'] for row in output['diagnostics']})
+        self.assertEqual('NATIVE_REVIEW_REPORT_UNREGISTERED', output['error'])
+        self.assertEqual('$.report', output['diagnostics'][0]['field'])
         complete_acceptance(t.repo, lambda repo, *args: t.run_cli(*args), prepare_only=True)
         t.review()
         self.assertEqual(0, t.run_cli('verify')[0])

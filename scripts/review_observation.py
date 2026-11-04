@@ -2,6 +2,7 @@
 
 This is provenance, not semantic certification. Never infer roles from ordering.
 """
+import copy
 import hashlib
 import json
 import re
@@ -64,21 +65,119 @@ def observe(repo, work, session, raw, event):
     if event in {'turn_end', 'stop', 'subagent_stop'} and session.get('review_ticket'):
         message = raw.get('last_assistant_message')
         if isinstance(message, str) and message.strip() and len(message.encode()) <= 1024 * 1024:
-            session['review_output_sha256'] = hashlib.sha256(message.strip().encode()).hexdigest()
             run = (work.get('sdd', {}).get('native_reviews') or {}).get(session['review_ticket']['layer']) or {}
-            binding = run.get('execution_binding') or {}
-            if binding.get('session_id') == session['id']:
-                from scripts.review_dispatch import bundle_root
-                root = bundle_root(repo, work, run['layer'], run)
-                original = root / ('original-message-' + session['review_output_sha256'] + '.txt')
-                if not original.exists():
-                    root.mkdir(parents=True, exist_ok=True)
-                    original.write_text(message, encoding='utf-8')
-                    findings = extract_findings(message)
-                    path = root / ('message-findings-' + session['review_output_sha256'] + '.md')
-                    path.write_text(findings, encoding='utf-8')
-                    session['review_message_artifact'] = artifact_record(repo, path)
+            if (run.get('execution_binding') or {}).get('session_id') == session['id']:
+                record_output(repo, work, run, session, raw, message=message)
             save_session(repo, session)
+
+
+def read_requirements(repo, run, session):
+    """Evaluate reads against an observation snapshot, never later session state."""
+    if not run.get('context_package'):
+        return [], [], None
+    try:
+        from scripts.review_packages import policy
+        package = policy(repo, run, check_claims=False)
+        missing_reads = sorted(set(package.get('required_reads', [])) - set(session.get('review_read_paths', [])))
+        # An output observation supplies its own final-output phase.
+        phases = set(session.get('review_completed_phases', [])) | {'final_output_observed'}
+        missing_phases = sorted(set(package.get('required_phases', [])) - phases)
+        return missing_reads, missing_phases, None
+    except (ValueError, OSError, KeyError) as exc:
+        return [], [], str(exc)
+
+
+def parseable(repo, record):
+    from scripts.native_obligations import load_findings
+    from scripts.path_guard import repo_file
+    try:
+        load_findings(repo_file(repo, record['path']))
+        return True
+    except (ValueError, OSError, KeyError):
+        return False
+
+
+def record_output(repo, work, run, session, raw, *, message=None, artifact=None):
+    """Append one immutable observation; identical bytes may have different timing."""
+    from scripts.review_dispatch import bundle_root
+    if 'review_output_history' not in session:
+        # Preserve old single-value provenance without inventing event order or timing.
+        session['review_output_history'] = output_candidates(repo, run, session)
+        observed_hash = session.get('review_output_sha256')
+        if observed_hash:
+            session['review_output_history'].append({'legacy': True, 'message_sha256': observed_hash, 'eligible': False})
+    history = session['review_output_history']
+    session['review_output_history_version'] = 1
+    event_id = raw.get('event_id') or raw.get('eventId') or raw.get('toolCallId') or raw.get('tool_call_id')
+    if event_id is not None and any(row.get('host_event_id') == event_id for row in history):
+        return
+    sequence = max((row.get('observation_sequence', 0) for row in history), default=0) + 1
+    root = bundle_root(repo, work, run['layer'], run)
+    root.mkdir(parents=True, exist_ok=True)
+    event_key = hashlib.sha256((session['id'] + ':' + str(sequence)).encode()).hexdigest()[:24]
+    row = {**ticket(run, run['layer']), 'session_id': session['id'],
+           'event_id': event_key, 'host_event_id': event_id, 'observation_sequence': sequence,
+           'reviewer': copy.deepcopy((run.get('execution_binding') or {}).get('reviewer')),
+           'host': session.get('host'), 'host_session_id': session.get('host_session_id'),
+           'review_read_paths': list(session.get('review_read_paths', [])),
+           'review_completed_phases': list(session.get('review_completed_phases', []))}
+    if message is not None:
+        original = root / ('original-message-' + event_key + '.txt')
+        findings = root / ('message-findings-' + event_key + '.md')
+        for path, content in ((original, message), (findings, extract_findings(message))):
+            if path.exists() and path.read_bytes() != content.encode():
+                raise ValueError('NATIVE_REVIEW_COLLECTED_EVIDENCE_CHANGED')
+            if not path.exists():
+                path.write_text(content, encoding='utf-8')
+        row.update(artifact_record(repo, findings), original_message=artifact_record(repo, original),
+                   message_sha256=hashlib.sha256(message.strip().encode()).hexdigest())
+        session['review_output_sha256'] = row['message_sha256']
+        session['review_completed_phases'] = sorted(set(session.get('review_completed_phases', [])) | {'final_output_observed'})
+    else:
+        row.update(artifact)
+    missing_reads, missing_phases, context_error = read_requirements(repo, run, row)
+    row.update(missing_required_reads=missing_reads, missing_required_phases=missing_phases,
+               context_error=context_error, parseable=parseable(repo, row))
+    row['eligible'] = row['parseable'] and not missing_reads and not missing_phases and not context_error
+    history.append(row)
+    # Acknowledgements are retained but cannot replace findings selected earlier.
+    if row['eligible'] or (row['parseable'] and not session.get('review_message_artifact')):
+        session['review_message_artifact'] = {**artifact_record(repo, repo / row['path']), 'source_event_id': event_key}
+
+
+def output_candidates(repo, run, session):
+    from scripts.path_guard import repo_file
+    history = session.get('review_output_history')
+    if history is None:
+        # Legacy output can be recovered, but missing temporal evidence is never invented.
+        records = [*session.get('review_artifacts', []), session.get('review_message_artifact') or {}]
+        history = [{**record, 'legacy': True, 'eligible': not run.get('context_package')}
+                   for record in records if record]
+    rows = []
+    for record in history:
+        row = dict(record)
+        if row.get('legacy') and row.get('message_sha256'):
+            recovered = session.get('review_recovered_legacy_outputs', {}).get(row['message_sha256'])
+            if recovered:
+                row.update(recovered, eligible=not run.get('context_package'))
+        row['intact'] = False
+        try:
+            row['actual_sha256'] = hashlib.sha256(repo_file(repo, row['path']).read_bytes()).hexdigest()
+            row['intact'] = row['actual_sha256'] == row['sha256']
+            original = row.get('original_message')
+            if original:
+                row['intact'] = row['intact'] and hashlib.sha256(repo_file(repo, original['path']).read_bytes()).hexdigest() == original['sha256']
+        except (ValueError, OSError, RuntimeError, KeyError):
+            pass
+        row['parseable'] = parseable(repo, row) if row['intact'] else False
+        identity = (row.get('legacy') or
+                    all(row.get(key) == value for key, value in ticket(run, run['layer']).items())
+                    and row.get('session_id') == (run.get('execution_binding') or {}).get('session_id')
+                    and row.get('reviewer') == (run.get('execution_binding') or {}).get('reviewer'))
+        row['identity_matches'] = bool(identity)
+        row['eligible'] = bool(row.get('eligible') and row['parseable'] and row['intact'] and identity)
+        rows.append(row)
+    return rows
 
 
 def extract_findings(message):
@@ -139,10 +238,15 @@ def collect_written_artifact(repo, work, session, raw):
         root.mkdir(parents=True, exist_ok=True)
         sha = hashlib.sha256(path.read_bytes()).hexdigest()
         snapshot = root / ('findings-' + sha + path.suffix)
+        if snapshot.exists() and snapshot.read_bytes() != content.encode():
+            session['review_binding_error'] = 'NATIVE_REVIEW_COLLECTED_EVIDENCE_CHANGED'
+            save_session(repo, session)
+            return
         if not snapshot.exists():
-            snapshot.write_bytes(path.read_bytes())
+            snapshot.write_bytes(content.encode())
         records = session.setdefault('review_artifacts', [])
         record = {**artifact_record(repo, snapshot), 'source_path': path.relative_to(repo).as_posix()}
+        record_output(repo, work, run, session, raw, artifact=record)
         if record not in records:
             records.append(record)
         save_session(repo, session)
@@ -152,58 +256,110 @@ def collect_written_artifact(repo, work, session, raw):
 
 def validate_source(repo, run, source):
     if run.get('task_binding_version') != 1:
-        return  # Existing historical evidence is not retroactively recertified.
+        return  # Historical unbound evidence is not retroactively recertified.
     from scripts.cao_sessions import load_session
     binding = run.get('execution_binding') or {}
     session = load_session(repo, binding.get('session_id'), host=binding.get('host')) or {}
     if session.get('review_ticket') != ticket(run, run['layer']):
         raise ValueError('NATIVE_REVIEW_TASK_MISMATCH')
-    for record in [*session.get('review_artifacts', []), session.get('review_message_artifact') or {}]:
-        if not record:
-            continue
-        from scripts.path_guard import repo_file
-        snapshot = repo_file(repo, record['path'])
-        if hashlib.sha256(snapshot.read_bytes()).hexdigest() != record['sha256']:
+    _, _, context_error = read_requirements(repo, run, session)
+    if context_error:
+        raise ValueError(context_error)
+    rows = output_candidates(repo, run, session)
+    actual = hashlib.sha256(source.read_bytes()).hexdigest()
+    # A source path identifies its event even when a later event has equal bytes.
+    relative = source.relative_to(repo).as_posix()
+    exact = [row for row in rows if row.get('path') == relative]
+    matches = exact or [row for row in rows if row.get('sha256') == actual]
+    for row in reversed(matches):
+        if row['eligible'] and row.get('sha256') == actual:
+            return row
+    if matches:
+        if not any(row['identity_matches'] for row in matches):
+            raise ValueError('NATIVE_REVIEW_TASK_MISMATCH: the source event belongs to a different bound reviewer or ticket')
+        if any(not row['intact'] for row in matches):
             raise ValueError('NATIVE_REVIEW_COLLECTED_EVIDENCE_CHANGED')
-        if hashlib.sha256(source.read_bytes()).hexdigest() == record['sha256']:
-            return
-    if session.get('review_artifacts') or session.get('review_message_artifact'):
+        if any(row.get('legacy') for row in matches) and run.get('context_package'):
+            raise ValueError('NATIVE_REVIEW_OUTPUT_TIMING_UNPROVEN: resume the bound reviewer and re-emit complete findings')
+        if any(row['parseable'] for row in matches):
+            raise ValueError('NATIVE_REVIEW_OUTPUT_BEFORE_REQUIRED_READS: resume the bound reviewer, complete required reads and re-emit complete findings')
+        raise ValueError('NATIVE_REVIEW_FINDINGS_INVALID: acknowledgements are not findings')
+    if any(row.get('path') and not row['intact'] for row in rows):
+        raise ValueError('NATIVE_REVIEW_COLLECTED_EVIDENCE_CHANGED')
+    if rows:
         raise ValueError('NATIVE_REVIEW_OUTPUT_SOURCE_MISMATCH: use the exact collected artifact bytes')
-    expected = session.get('review_output_sha256')
-    if not expected:
-        raise ValueError('NATIVE_REVIEW_OUTPUT_UNOBSERVED: collect the bound reviewer final output through its host adapter')
-    actual = hashlib.sha256(source.read_text(encoding='utf-8-sig').strip().encode()).hexdigest()
-    if expected != actual:
-        raise ValueError('NATIVE_REVIEW_OUTPUT_SOURCE_MISMATCH: preserve the bound reviewer original output unchanged')
+    raise ValueError('NATIVE_REVIEW_OUTPUT_UNOBSERVED: collect the bound reviewer output through its host adapter')
 
+
+
+def validate_source_event(repo, run, source, report):
+    """Validate a report's explicit event pin without replacing it with equal bytes."""
+    selected = validate_source(repo, run, source)
+    if 'source_event_id' not in report:
+        return selected  # Legacy reports did not record a separate event reference.
+    from scripts.cao_sessions import load_session
+    from scripts.review_diagnostics import invalid
+    binding = run.get('execution_binding') or {}
+    session = load_session(repo, binding.get('session_id'), host=binding.get('host')) or {}
+    actual = hashlib.sha256(source.read_bytes()).hexdigest()
+    eligible = [row for row in output_candidates(repo, run, session)
+                if row['eligible'] and row.get('sha256') == actual and row.get('event_id')]
+    requested = report['source_event_id']
+    if isinstance(requested, str) and requested:
+        for row in eligible:
+            if row['event_id'] == requested:
+                return row
+    invalid('NATIVE_REVIEW_OUTPUT_EVENT_MISMATCH', '$.source_event_id',
+            {'eligible_event_ids': [row['event_id'] for row in eligible]}, requested)
 
 def diagnose(repo, work, layer):
     from scripts.cao_sessions import load_session
-    from scripts.path_guard import repo_file
     run = (work.get('sdd', {}).get('native_reviews') or {}).get(layer) or {}
     binding = run.get('execution_binding') or {}
     session = load_session(repo, binding.get('session_id'), host=binding.get('host')) or {}
-    artifacts = []
-    for record in [*session.get('review_artifacts', []), session.get('review_message_artifact') or {}]:
-        if not record:
-            continue
-        row = dict(record)
+    missing_reads, missing_phases, context_error = read_requirements(repo, run, session)
+    artifacts = output_candidates(repo, run, session)
+    candidates = [row for row in artifacts if row['eligible']]
+    selection_error = None
+    selected = None
+    from scripts.review_dispatch import bundle_root
+    report_path = bundle_root(repo, work, layer, run) / 'report.json' if run else None
+    if report_path is not None and report_path.is_file():
         try:
-            row['actual_sha256'] = hashlib.sha256(repo_file(repo, row['path']).read_bytes()).hexdigest()
-            row['intact'] = row['actual_sha256'] == row['sha256']
-        except (ValueError, OSError, RuntimeError):
-            row['intact'] = False
-        artifacts.append(row)
+            previous = json.loads(report_path.read_text())
+            if previous.get('source_sha256'):
+                selected = next((row for row in candidates
+                                 if row['sha256'] == previous['source_sha256']
+                                 and (not previous.get('source_event_id') or row.get('event_id') == previous['source_event_id'])), None)
+                if selected is None:
+                    selection_error = 'NATIVE_REVIEW_REPORT_SOURCE_UNAVAILABLE'
+        except (ValueError, OSError, AttributeError):
+            selection_error = 'NATIVE_REVIEW_REPORT_INVALID'
+    if not selection_error and not selected and len({row['sha256'] for row in candidates}) > 1:
+        selection_error = 'NATIVE_REVIEW_SOURCE_AMBIGUOUS'
+    binding_error = session.get('review_binding_error')
+    if binding and session.get('review_ticket') != ticket(run, layer):
+        binding_error = 'NATIVE_REVIEW_TASK_MISMATCH'
+        if not missing_reads and not missing_phases:
+            selection_error = binding_error
     phase = ('resolved' if run.get('status') == 'passed' else 'classified' if run.get('status') == 'classified'
-             else 'collected' if artifacts and any(a['intact'] for a in artifacts)
-             else 'bound' if binding else 'prepared')
-    return {'ok': True, 'layer': layer, 'run_id': run.get('id'), 'input_sha256': run.get('input_sha256'),
+             else 'collected' if candidates else 'bound' if binding else 'prepared')
+    next_step = ('Repair the frozen context package: ' + context_error if context_error else
+                 'Resume the bound reviewer and complete required reads: ' + ', '.join(missing_reads) if missing_reads else
+                 'Resume the bound reviewer and complete required phases: ' + ', '.join(missing_phases) if missing_phases else
+                 'Use review draft with a candidate path; use --source explicitly when outputs differ.' if candidates else
+                 'Resume the same bound reviewer, recheck inputs and re-emit complete findings; acknowledgements cannot qualify earlier output.' if artifacts else
+                 'Collect the bound reviewer output or recover the exact observed legacy message.')
+    if selection_error:
+        next_step = selection_error + ': select an eligible candidate using review draft --source <path>; classify the selected findings again.'
+    return {'ok': context_error is None, 'layer': layer, 'run_id': run.get('id'), 'input_sha256': run.get('input_sha256'),
             'phase': phase, 'binding': binding, 'session_status': session.get('status'),
-            'binding_error': session.get('review_binding_error'),
-            'original_message_sha256': session.get('review_output_sha256'), 'artifacts': artifacts,
-            'next': ('Run review draft with an intact artifact path; preserve findings and judge every entry.' if phase == 'collected'
-                     else 'Collect the bound reviewer output; use review recover with the exact original message for legacy evidence.' if phase == 'bound'
-                     else 'Continue the current review phase; do not restart for metadata repair.')}
+            'binding_error': binding_error,
+            'completion_ready': not context_error and not selection_error and not binding_error and bool(candidates),
+            'source_selection_error': selection_error, 'selected_source_event_id': selected.get('event_id') if selected else None,
+            'missing_required_reads': missing_reads, 'missing_required_phases': missing_phases,
+            'context_error': context_error, 'original_message_sha256': session.get('review_output_sha256'),
+            'artifacts': artifacts, 'candidates': candidates, 'next': next_step}
 
 
 def recover(repo, work, layer, source):
@@ -212,6 +368,7 @@ def recover(repo, work, layer, source):
     from scripts.path_guard import provider_artifact
     from scripts.bmad_project import output_dirs
     from scripts.review_dispatch import bundle_root
+    from scripts.path_guard import repo_file
     run = (work.get('sdd', {}).get('native_reviews') or {}).get(layer) or {}
     binding = run.get('execution_binding') or {}
     session = load_session(repo, binding.get('session_id'), host=binding.get('host')) or {}
@@ -224,9 +381,10 @@ def recover(repo, work, layer, source):
     return recover_message(repo, work, layer, message)
 
 
-def recover_message(repo, work, layer, message):
+def recover_message(repo, work, layer, message, source_event_id=None):
     from scripts.cao_sessions import load_session
     from scripts.review_dispatch import bundle_root
+    from scripts.path_guard import repo_file
     run = (work.get('sdd', {}).get('native_reviews') or {}).get(layer) or {}
     binding = run.get('execution_binding') or {}
     session = load_session(repo, binding.get('session_id'), host=binding.get('host')) or {}
@@ -234,19 +392,56 @@ def recover_message(repo, work, layer, message):
         raise ValueError('NATIVE_REVIEW_EXECUTION_UNBOUND')
     if len(message.encode()) > 1024 * 1024:
         raise ValueError('NATIVE_REVIEW_OUTPUT_TOO_LARGE')
+    actual = hashlib.sha256(message.strip().encode()).hexdigest()
+    history = session.get('review_output_history')
+    if history is not None:
+        matching = [row for row in history if row.get('message_sha256') == actual
+                    and (source_event_id is None or row.get('event_id') == source_event_id)]
+        if not matching:
+            raise ValueError('NATIVE_REVIEW_OUTPUT_SOURCE_MISMATCH: recovery requires an observed original message')
+        row = matching[-1]
+        if row.get('legacy'):
+            return recover_legacy_message(repo, work, layer, run, session, message, actual)
+        original = row['original_message']
+        content = extract_findings(message)
+        # Recover bytes into the existing event identity, preserving its original timing.
+        for record, text in ((original, message), (row, content)):
+            target = repo_file(repo, record['path'])
+            if hashlib.sha256(text.encode()).hexdigest() != record['sha256']:
+                raise ValueError('NATIVE_REVIEW_OUTPUT_SOURCE_MISMATCH')
+            if target.exists() and target.read_bytes() != text.encode():
+                raise ValueError('NATIVE_REVIEW_COLLECTED_EVIDENCE_CHANGED')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists():
+                target.write_text(text, encoding='utf-8')
+        validate_source(repo, run, repo / row['path'])
+        return {'ok': True, 'findings_file': row['path'], 'source_event_id': row['event_id'],
+                'original_message_sha256': actual, 'next': 'Draft from this observed event.'}
     expected = session.get('review_output_sha256')
-    if not expected or hashlib.sha256(message.strip().encode()).hexdigest() != expected:
+    if not expected or actual != expected:
         raise ValueError('NATIVE_REVIEW_OUTPUT_SOURCE_MISMATCH: recovery requires the exact observed original message')
+    return recover_legacy_message(repo, work, layer, run, session, message, expected)
+
+
+def recover_legacy_message(repo, work, layer, run, session, message, expected):
+    from scripts.review_dispatch import bundle_root
     root = bundle_root(repo, work, layer, run)
     root.mkdir(parents=True, exist_ok=True)
-    original = root / 'recovered-original-message.txt'
-    findings = root / 'recovered-findings.md'
+    original = root / ('recovered-original-message-' + expected + '.txt')
+    findings = root / ('recovered-findings-' + expected + '.md')
     content = extract_findings(message)
     for target, text in ((original, message), (findings, content)):
         if target.exists() and target.read_bytes() != text.encode():
             raise ValueError('NATIVE_REVIEW_COLLECTED_EVIDENCE_CHANGED')
-        target.write_text(text, encoding='utf-8')
-    session['review_message_artifact'] = {**artifact_record(repo, findings), 'recovered_from_sha256': expected}
+        if not target.exists():
+            target.write_text(text, encoding='utf-8')
+    record = {**artifact_record(repo, findings), 'recovered_from_sha256': expected,
+              'original_message': artifact_record(repo, original)}
+    session['review_message_artifact'] = record
+    if 'review_output_history' in session:
+        session.setdefault('review_recovered_legacy_outputs', {})[expected] = record
     save_session(repo, session)
+    # Restoring legacy bytes cannot retroactively prove read-before-output order.
+    validate_source(repo, run, findings)
     return {'ok': True, 'findings_file': findings.relative_to(repo).as_posix(),
-            'original_message_sha256': expected, 'next': 'Generate a fresh triage with review draft; do not reuse judgments from another output.'}
+            'original_message_sha256': expected, 'next': 'Generate a fresh triage with review draft.'}

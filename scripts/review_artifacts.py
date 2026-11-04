@@ -11,20 +11,28 @@ def outputs(repo, work):
         return set()
     records = [r for k, r in sdd.get('native_reviews', {}).items() if k != '_contract']
     records += [r['review'] for r in sdd.get('native_review_history', []) if isinstance(r.get('review'), dict)]
-    result = set()
+    from scripts.review_report_registry import registered_outputs
+    result = registered_outputs(repo, work)
     fixed = {'input-manifest.json', 'context-policy.json', 'reviewer-prompt.md', 'changes.diff', 'current-changes.diff',
-             'dispatch.json', 'report.json', 'resolution.json', 'findings.md', 'findings.json',
+             'dispatch.json', 'findings.md', 'findings.json',
              'recovered-original-message.txt', 'recovered-findings.md'}
     for run in records:
         if not run.get('id') or not run.get('layer'):
             continue
         root = bundle_root(repo, work, run['layer'], run)
-        result.update((root / name).relative_to(repo).as_posix() for name in fixed)
+        editable_legacy = {'report.json', 'resolution.json'} if not run.get('report_registry_version') else set()
+        result.update((root / name).relative_to(repo).as_posix() for name in fixed | editable_legacy)
         if root.is_dir():
             for path in root.iterdir():
-                if re.fullmatch(r'(?:original-message|message-findings|findings)-[a-f0-9]{64}\.(?:txt|md|json)', path.name):
+                if (re.fullmatch(r'(?:original-message|message-findings|findings)-[a-f0-9]{64}\.(?:txt|md|json)', path.name)
+                        or re.fullmatch(r'original-message-[a-f0-9]{24}\.txt|message-findings-[a-f0-9]{24}\.md', path.name)
+                        or re.fullmatch(r'recovered-original-message-[a-f0-9]{64}\.txt|recovered-findings-[a-f0-9]{64}\.md', path.name)
+                        or (not run.get('report_registry_version') and re.fullmatch(r'resolution-refresh(?:-(?:[2-9]|[1-9][0-9]+))?\.json', path.name))):
                     result.add(path.relative_to(repo).as_posix())
-        for name in {*run.get('triage_hashes', {}), *run.get('evidence_hashes', {})}:
+        # Historical frozen references keep their old exact boundary; new tickets
+        # never turn arbitrary submission references into generated outputs.
+        legacy_refs = set() if run.get('report_registry_version') else {*run.get('triage_hashes', {}), *run.get('evidence_hashes', {})}
+        for name in legacy_refs:
             try:
                 path = provider_artifact(repo, name, provider_output_dirs('bmad', repo))
             except ValueError:

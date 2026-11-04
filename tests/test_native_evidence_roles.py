@@ -141,6 +141,40 @@ class ReviewRegression(unittest.TestCase):
             row = read(repo, {'id': 'w', 'requirement': {'sha256': 'r'}, 'sdd': {'provider': 'bmad'}}, p)
             self.assertEqual(['sdd_acceptance'], row['gate_coverage'])
 
+    def test_each_acceptance_criterion_needs_a_mapped_check_even_when_evidence_is_shared(self):
+        import hashlib
+        from scripts.native_reports import validate_coverage
+        criteria = [
+            {'id': 'login-rejects-invalid', 'source': 'spec.md', 'kind': 'requirement', 'description': 'Reject invalid credentials'},
+            {'id': 'login-rotates-session', 'source': 'spec.md', 'kind': 'requirement', 'description': 'Rotate session after login'},
+        ]
+        work = {'id': 'work-1', 'requirement': {'sha256': 'req'}, 'sdd': {'provider': 'bmad', 'acceptance': {'declaration': {'criteria': criteria}}}}
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root)
+            path = repo / 'result.json'
+            (repo / 'shared.log').write_text('HTTP 401; session rotated')
+            evidence = [{'path': 'shared.log', 'sha256': hashlib.sha256(b'HTTP 401; session rotated').hexdigest()}]
+            path.write_text(json.dumps({'evidence_type': 'acceptance_result', 'work_id': 'work-1',
+            'requirement_sha256': 'req', 'code_snapshot': 'snapshot', 'status': 'passed',
+            'checks': [{'id': 'login-rejects-invalid', 'description': '401 and session rotation',
+                        'status': 'passed', 'evidence': evidence, 'gates': ['sdd_acceptance']}] }))
+            with patch('scripts.lifecycle_contract.inputs', return_value={'code_snapshot': 'snapshot'}):
+                parsed = read(repo, work, path)
+            with patch('scripts.native_execution.receipt_matches', return_value=True), patch('scripts.lifecycle_contract.inputs', return_value={'code_snapshot': 'snapshot'}):
+                with self.assertRaisesRegex(ValueError, 'login-rejects-invalid'):
+                    validate_coverage(repo, work, [{'path': 'result.json', 'sha256': 'sha'}], [parsed], ['sdd_acceptance'])
+            payload = json.loads(path.read_text())
+            payload['checks'][0]['criterion_id'] = 'login-rejects-invalid'
+            payload['checks'][0]['id'] = 'login-check'
+            payload['checks'].append({'id': 'session-check', 'criterion_id': 'login-rotates-session', 'description': 'Session rotates',
+                                  'status': 'passed', 'evidence': evidence, 'gates': ['sdd_acceptance']})
+            path.write_text(json.dumps(payload))
+            with patch('scripts.lifecycle_contract.inputs', return_value={'code_snapshot': 'snapshot'}):
+                parsed = read(repo, work, path)
+            with patch('scripts.native_execution.receipt_matches', return_value=True), patch('scripts.lifecycle_contract.inputs', return_value={'code_snapshot': 'snapshot'}):
+                self.assertEqual(['sdd_acceptance'], validate_coverage(repo, work, [{'path': 'result.json', 'sha256': 'sha'}], [parsed], ['sdd_acceptance']))
+            self.assertEqual({'login-rejects-invalid', 'login-rotates-session'}, {row['criterion_id'] for row in parsed['criterion_coverage']})
+
     def test_modern_maven_class_rows_do_not_double_count(self):
         with tempfile.TemporaryDirectory() as root:
             repo = Path(root)
@@ -155,3 +189,45 @@ class ReviewRegression(unittest.TestCase):
         candidates = command_candidates(text)
         self.assertEqual(['pytest', 'python -m pytest tests'], candidates)
         self.assertTrue(all(native_check(shlex.split(c)) for c in candidates))
+
+    def test_java_runtime_probe_reports_mismatch_without_changing_runtime(self):
+        from scripts.java_runtime import observe
+        context = {'scopes': {'root': {'technology': {'language': {'value': 'Java', 'status': 'accepted'}},
+                                       'versions': {'language': '17'}}}}
+        completed = __import__('subprocess').CompletedProcess(['java', '-version'], 0, '', 'openjdk version "27.0.1" 2026-10-01')
+        with patch('scripts.java_runtime.subprocess.run', return_value=completed) as run:
+            result = observe(Path('/repo'), context, ['root'])
+        self.assertEqual('mismatch', result['status'])
+        self.assertEqual('17', result['expected_major'])
+        self.assertEqual('27', result['actual_major'])
+        self.assertIn('toolchain', result['next'])
+        self.assertEqual(['java', '-version'], run.call_args.args[0])
+
+    def test_java_runtime_probe_is_absent_for_non_java_scopes(self):
+        from scripts.java_runtime import observe
+        self.assertIsNone(observe(Path('/repo'), {'scopes': {'root': {'technology': {'language': {'value': 'Python'}}}}}, ['root']))
+
+    def test_missing_selected_java_runtime_keeps_expected_version_visible(self):
+        from scripts.java_runtime import observe
+        context = {'scopes': {'root': {'technology': {'language': {'value': 'Java'}}, 'versions': {'language': '17'}}}}
+        with patch('scripts.java_runtime.subprocess.run', side_effect=FileNotFoundError('java')):
+            result = observe(Path('/repo'), context, ['root'])
+        self.assertEqual('unavailable', result['status'])
+        self.assertEqual('17', result['expected_major'])
+
+    def test_project_readiness_surfaces_java_mismatch_as_specific_blocker(self):
+        from scripts.verification_probe import project_state
+        context = {'scopes': {'root': {'paths': ['.'], 'technology': {}}}}
+        standard = {'version': 'accepted'}
+        record = {'status': 'blocked', 'standard': standard,
+                  'java_runtime': {'status': 'mismatch', 'expected_major': '17', 'actual_major': '27',
+                                   'next': 'Select JDK 17 or configure an explicit toolchain.'}}
+        with patch('scripts.project_context.load_context', return_value=context), \
+             patch('scripts.project_context.selected_scopes', return_value=['root']), \
+             patch('scripts.verification_probe.project_standard', return_value=standard), \
+             patch('scripts.verification_probe.read_project_result', return_value=record), \
+             patch('scripts.verification_probe.certification', return_value=None):
+            result = project_state(Path('/repo'), ['root'])
+        self.assertEqual('PROJECT_JAVA_RUNTIME_MISMATCH', result['reason'])
+        self.assertEqual('27', result['java_runtime']['actual_major'])
+        self.assertIn('JDK 17', result['next'])

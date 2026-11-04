@@ -52,6 +52,10 @@ def record(repo, work, names, error, request=None):
         code = 'NATIVE_COMPLETION_REPORT_INVALID'
     row = {'signature': key, 'reports': refs, 'attempts': attempts, 'paused': attempts >= 2,
            'reason': code, 'detail': str(error)[:1200]}
+    if getattr(error, 'receipt_explanation', None):
+        row['freshness'] = error.receipt_explanation
+        row['diagnostics'] = getattr(error, 'diagnostics', [])
+        row['next_commands'] = getattr(error, 'next_commands', [])
     if request is not None:
         row['request'] = request
     work['sdd']['completion_binding_failure'] = row
@@ -69,9 +73,16 @@ def response(row):
         for value in request.get(key, []):
             argv.extend(['--' + key, value])
     command = shlex.join(argv)
-    return {'ok': False, 'error': 'NATIVE_COMPLETION_REPAIR_PAUSED' if row['paused'] else row['reason'],
+    result = {'ok': False, 'error': 'NATIVE_COMPLETION_REPAIR_PAUSED' if row['paused'] else row['reason'],
             'repair': row, 'owner': 'agent', 'blocking_reports': list(row['reports']),
             'retry_command': command,
             'next': 'Inspect ' + ', '.join(row['reports']) + ': ' + row['detail'] +
                     '. Correct the report or source inputs, then retry `' + command +
                     '`. Unchanged requests remain paused; changed evidence selections are revalidated.'}
+
+    for key in ('freshness', 'diagnostics', 'next_commands'):
+        if key in row:
+            result[key] = row[key]
+    if result.get('next_commands'):
+        result['next'] = 'Follow the recorded execution recovery commands; preserve native intent, valid review and historical receipt identities.'
+    return result

@@ -3,6 +3,22 @@ from pathlib import Path
 import re
 
 
+def classify_snapshot_paths(manifest):
+    """Partition the same frozen snapshot for diagnosis without excluding inputs."""
+    result = {'product': {}, 'agent_context': {}, 'native_sdd': {}, 'cao_runtime': {}, 'shared_guidance': {}}
+    for row in manifest:
+        path = row['path']
+        parts = Path(path).parts
+        root = parts[0] if parts else ''
+        instruction_names = {'AGENTS.MD', 'CLAUDE.MD', 'GEMINI.MD', 'COPILOT_INSTRUCTIONS.MD'}
+        domain = ('agent_context' if root in {'.agents', '.pi'} or any(part.upper() in instruction_names for part in parts) else
+                  'native_sdd' if root in {'_bmad', '_bmad-output'} else
+                  'cao_runtime' if root == '.orchestrator' else
+                  'shared_guidance' if root in {'templates', 'references', 'protocol'} else 'product')
+        result[domain][path] = {key: value for key, value in row.items() if key != 'path'}
+    return result
+
+
 def files(repo, names):
     from scripts.path_guard import repo_file
     from scripts.cao_runtime import sha256_file
@@ -91,6 +107,7 @@ def capture(repo, work, commands=(), *, evaluation=None):
     from scripts.native_metadata import semantic_hash
     manifest = []
     technical = technical_inputs(repo, work, config(repo), manifest=manifest)
+    snapshot_domains = classify_snapshot_paths(manifest)
     if evaluation is not None:
         evaluation['technical'] = technical
     sdd = work.get('sdd') or {}
@@ -120,6 +137,9 @@ def capture(repo, work, commands=(), *, evaluation=None):
     architecture = architecture_snapshot(repo, (work.get('project_binding') or {}).get('scopes', ['root']))
     native_scope = scope(repo, work)
     return {'product': {row['path']: {k: v for k, v in row.items() if k != 'path'} for row in manifest},
+            # Preserve the aggregate product fingerprint for compatibility;
+            # this parallel partition aids diagnosis without dropping inputs.
+            'snapshot_domains': snapshot_domains,
             'native_sources': native_sources, 'native_scope': {**native_scope.get('observations', {}),
                 'scope:bindings': {key: value for key, value in native_scope.items() if key != 'observations'}},
             'reports': files(repo, reports),
@@ -134,6 +154,9 @@ def changed(previous, current):
     domains, paths = [], set()
     for name in sorted(set(previous) | set(current)):
         old, new = previous.get(name, {}), current.get(name, {})
+        if name == 'snapshot_domains' and not old:
+            # Historical receipts already bind the complete product aggregate.
+            continue
         if old == new:
             continue
         domains.append(name)
@@ -141,13 +164,18 @@ def changed(previous, current):
             if old.get('declaration_sha256') != new.get('declaration_sha256'):
                 paths.add('.orchestrator/config.json')
             old, new = old.get('files', {}), new.get('files', {})
-        for path in set(old) | set(new):
-            if old.get(path) != new.get(path):
-                paths.add(path if '/' in path or '.' in path else 'policy:' + path)
+        if name == 'snapshot_domains':
+            for domain in set(old) | set(new):
+                before, after = old.get(domain, {}), new.get(domain, {})
+                paths.update(path for path in set(before) | set(after) if before.get(path) != after.get(path))
+        else:
+            for path in set(old) | set(new):
+                if old.get(path) != new.get(path):
+                    paths.add(path if '/' in path or '.' in path else 'policy:' + path)
     affected = set()
-    if set(domains) & {'product', 'native_sources', 'native_scope', 'native_dependencies', 'policy'}:
+    if set(domains) & {'product', 'snapshot_domains', 'native_sources', 'native_scope', 'native_dependencies', 'policy'}:
         affected.update({'native_completion', 'cao_conformance'})
-    if 'product' in domains or 'policy' in domains or 'baseline' in domains:
+    if set(domains) & {'product', 'snapshot_domains', 'policy', 'baseline'}:
         affected.add('project_baseline')
     if 'reports' in domains:
         affected.update({'native_completion', 'cao_conformance'})

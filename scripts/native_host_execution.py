@@ -6,7 +6,7 @@ from scripts.runtime_host import call_key
 
 def observe(repo, work, session, raw, host, event, decision):
     from scripts.cao_work_store import save_work, queue_event
-    from scripts.native_execution import validate_command, material_inputs
+    from scripts.native_execution import validate_command, material_inputs, next_observation_sequence
     from scripts.lifecycle_contract import inputs
     from scripts.path_guard import provider_artifact
     from scripts.cao_provider_workflows import provider_output_dirs
@@ -43,6 +43,7 @@ def observe(repo, work, session, raw, host, event, decision):
         row = {'run_id': key, 'source': 'pi_bash_structured_result_v1', 'status': 'running',
                'host': host, 'session_id': session['host_session_id'], 'command': command,
                'generation': work.get('execution_generation', 0), 'at': time.time(),
+               'observation_sequence': next_observation_sequence(work),
                'inputs': inputs(repo, work), 'domains': material_inputs(repo, work), 'output': output}
         work['sdd'].setdefault('native_host_executions', []).append(row)
         save_work(repo, work)
@@ -74,6 +75,9 @@ def observe(repo, work, session, raw, host, event, decision):
                     row['status'] = 'passed'
                 except (ValueError, OSError) as exc:
                     row['reason'] = str(exc)
+    row.setdefault('registration_sequence', row.get('observation_sequence'))
+    row['observation_sequence'] = next_observation_sequence(work)
+    row['completed_at'] = time.time()
     queue_event(work, {'event': 'sdd.native_host.executed', 'work_item_id': work['id'],
                        'run_id': row['run_id'], 'status': row['status']})
     save_work(repo, work)

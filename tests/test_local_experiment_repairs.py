@@ -5,6 +5,7 @@ import shlex
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts import cao, native_obligations as native
 from tests.repair_helpers import RepairCase, ROOT
@@ -116,7 +117,12 @@ class DispatchReview(unittest.TestCase):
                       'requirement_sha256': 'r', 'primary_artifact': '_bmad-output/spec.md',
                       'rules': [{'path': self.rule.relative_to(self.repo).as_posix()}]}, 'native_reviews': {
                           '_contract': {'sources': [self.rule.relative_to(self.repo).as_posix()], 'layers': ['blind-hunter', 'verification-gap']}}}}
-        self.snapshot = lambda *args: hashlib.sha256(self.product.read_bytes()).hexdigest()
+        def snapshot(*args, manifest=None):
+            sha = hashlib.sha256(self.product.read_bytes()).hexdigest()
+            if manifest is not None:
+                manifest.append({'path': 'product.py', 'sha256': sha})
+            return sha
+        self.snapshot = snapshot
         self.begin()
 
     def write(self, relative, text):
@@ -128,11 +134,18 @@ class DispatchReview(unittest.TestCase):
     def begin(self):
         self.inputs = native.review_inputs(self.repo, self.work, self.snapshot)
         for layer in native.active_layers(self.repo, self.work):
-            self.work['sdd']['native_reviews'][layer] = {'id': layer, 'status': 'running', 'model': 'current',
+            self.work['sdd']['native_reviews'][layer] = {'id': layer, 'layer': layer, 'status': 'running', 'model': 'current',
                                                         'input_sha256': native.digest(self.inputs),
                                                         'execution_binding': {'input_sha256': native.digest(self.inputs),
                                                             'reviewer': {'model': 'current', 'mode': 'subagent', 'session_id': layer + '-child'}},
                                                         'primary_session_ids': ['primary'], 'inputs': self.inputs}
+        self.triage_paths = {}
+        from scripts.review_dispatch import draft_report
+        for layer in native.active_layers(self.repo, self.work):
+            source = self.write('_bmad-output/' + layer + '-raw.json', '[]')
+            with patch('scripts.review_dispatch.code_snapshot', self.snapshot):
+                draft = draft_report(self.repo, self.work, layer, source.relative_to(self.repo))
+            self.triage_paths[layer] = self.repo / draft['report']
 
     def classify(self, layer, findings=None, raw=None):
         if findings is None:
@@ -140,10 +153,11 @@ class DispatchReview(unittest.TestCase):
         if raw is None:
             raw = [{'id': finding['id'], 'claim': 'Original independent finding'} for finding in findings]
         rawpath = self.write('_bmad-output/' + layer + '-raw.json', json.dumps(raw))
-        report = {'run_id': layer, 'input_sha256': native.digest(self.inputs),
-                  'reviewer': {'model': 'current', 'mode': 'subagent', 'session_id': layer + '-child'},
-                  'findings_file': rawpath.relative_to(self.repo).as_posix(), 'findings': findings}
-        path = self.write('_bmad-output/' + layer + '-triage.json', json.dumps(report))
+        path = self.triage_paths[layer]
+        report = json.loads(path.read_text())
+        report.update(findings_file=rawpath.relative_to(self.repo).as_posix(), findings=findings,
+                      source_sha256=hashlib.sha256(rawpath.read_bytes()).hexdigest())
+        path.write_text(json.dumps(report))
         return native.classify_review(self.repo, self.work, layer, path.relative_to(self.repo), self.snapshot)
 
     def test_patches_require_all_layers_classified_then_resolution_binds_final_code(self):
@@ -159,9 +173,13 @@ class DispatchReview(unittest.TestCase):
         self.classify('verification-gap', [])
         self.assertTrue(native.dispatch_patch_state(self.repo, self.work, self.snapshot)['ready'])
         self.product.write_text('fixed')
-        for layer, ids in [('blind-hunter', ['f1']), ('verification-gap', [])]:
-            path = self.write('_bmad-output/' + layer + '-resolved.json', json.dumps({'run_id': layer, 'resolved_ids': ids}))
-            native.resolve_review(self.repo, self.work, layer, path.relative_to(self.repo), self.snapshot)
+        from scripts.review_resolution import draft as resolution_draft
+        from scripts import review_changes
+        for layer in ('blind-hunter', 'verification-gap'):
+            with patch('scripts.cao_snapshot.code_snapshot', self.snapshot), \
+                    patch.object(review_changes, 'code_snapshot', self.snapshot):
+                draft = resolution_draft(self.repo, self.work, layer)
+            native.resolve_review(self.repo, self.work, layer, draft['report'], self.snapshot)
         self.assertTrue(native.review_state(self.repo, self.work, self.snapshot)['ready'])
         self.product.write_text('regression')
         self.assertFalse(native.review_state(self.repo, self.work, self.snapshot)['ready'])

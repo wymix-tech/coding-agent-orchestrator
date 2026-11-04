@@ -6,7 +6,9 @@ import json
 class ReviewValidationError(ValueError):
     def __init__(self, legacy_code, diagnostics):
         super().__init__(legacy_code)
-        self.diagnostics = diagnostics
+        self.diagnostics = [{'finding_id': None, 'actual': None, 'stage': 'report',
+                             'next': 'Correct the named field while preserving the original review source.', **row}
+                            for row in diagnostics]
 
 
 def invalid(code, field, expected, actual=None, *, legacy=None):
@@ -44,6 +46,11 @@ def report_shape(report, *, dispatch):
             if not isinstance(item.get(field), str) or not item[field].strip():
                 errors.append({"code": "NATIVE_REVIEW_TRIAGE_INVALID", "field": prefix + "." + field,
                                "expected": "nonempty string", "actual": item.get(field)})
+    if "resolutions" in report:
+        try:
+            resolution_schema(report)
+        except ReviewValidationError as exc:
+            errors.extend(exc.diagnostics)
     if errors:
         raise ReviewValidationError("NATIVE_REVIEW_REPORT_INVALID", errors)
 
@@ -138,6 +145,12 @@ def failure(repo, work, args, exc):
         response['next'] = 'Run `cao sdd review resume` and complete the existing report.json judgments; do not overwrite triage or rewrite original findings.'
     elif code == 'NATIVE_REVIEW_SOURCE_AMBIGUOUS':
         response['next'] = 'Inspect `cao sdd review diagnose --layer <layer>`, select the actual attested findings artifact, then run `cao sdd review draft --layer <layer> --source <attested-path>`; do not reconstruct findings.'
+    if getattr(exc, 'receipt_explanation', None):
+        response['freshness'] = exc.receipt_explanation
+    if getattr(exc, 'next_commands', None):
+        from scripts.review_guidance import anchor_commands
+        response['next_commands'] = anchor_commands(work, exc.next_commands)
+        response['next'] = 'Follow the recorded recovery commands; preserve unaffected review and original execution history.'
     if path:
         history[repair_id] = count
         try:
@@ -160,3 +173,94 @@ def read_report(path):
     if not isinstance(report, dict):
         invalid('NATIVE_REVIEW_REPORT_INVALID', '$', 'triage object, not the native findings array', type(report).__name__)
     return report
+
+
+def resolution_schema(report):
+    """Collect independently detectable repair shape errors before evidence checks."""
+    errors = []
+    def issue(code, field, expected, actual, finding_id=None):
+        errors.append({'code': code, 'field': field, 'finding_id': finding_id,
+                       'expected': expected, 'actual': actual, 'stage': 'resolution',
+                       'next': 'Fill the named repair field; preserve frozen finding judgments. Use changes[].sha256 for current file hashes.'})
+    rows = report.get('resolutions', [])
+    if not isinstance(rows, list):
+        issue('NATIVE_REVIEW_RESOLUTION_EVIDENCE_REQUIRED', '$.resolutions', 'array', rows)
+        rows = []
+    for index, row in enumerate(rows):
+        prefix = f'$.resolutions[{index}]'
+        if not isinstance(row, dict):
+            issue('NATIVE_REVIEW_RESOLUTION_EVIDENCE_REQUIRED', prefix, 'object', row)
+            continue
+        fid = row.get('id')
+        for field in ('id', 'content_sha256'):
+            if not isinstance(row.get(field), str) or not row[field].strip():
+                issue('NATIVE_REVIEW_RESOLUTION_EVIDENCE_REQUIRED', prefix + '.' + field, 'nonempty string', row.get(field), fid)
+        for group in ('changes', 'verification'):
+            values = row.get(group)
+            code = 'NATIVE_REVIEW_RESOLUTION_EVIDENCE_REQUIRED'
+            if not isinstance(values, list) or not values:
+                issue(code, prefix + '.' + group, 'nonempty array', values, fid)
+                continue
+            for number, value in enumerate(values):
+                field = f'{prefix}.{group}[{number}]'
+                if not isinstance(value, dict):
+                    issue(code, field, 'object', value, fid)
+                    continue
+                if group == 'changes':
+                    fields = ('path', 'reason', 'previous_sha256' if value.get('deleted') is True else 'sha256')
+                    if 'after_sha256' in value:
+                        issue('NATIVE_REVIEW_RESOLUTION_UNKNOWN_FIELD', field + '.after_sha256', 'use sha256', value['after_sha256'], fid)
+                    for key in fields:
+                        if not isinstance(value.get(key), str) or not value[key].strip():
+                            issue('NATIVE_REVIEW_RESOLUTION_REFERENCE_REQUIRED' if key in {'path', 'sha256', 'previous_sha256'} else 'NATIVE_REVIEW_RESOLUTION_CHANGE_REQUIRED', field + '.' + key, 'nonempty SHA-256 reference' if 'sha256' in key else 'nonempty string', value.get(key), fid)
+                else:
+                    for key in ('kind', 'code_snapshot', 'assertion', 'observed'):
+                        if not isinstance(value.get(key), str) or not value[key].strip() or (key == 'kind' and value[key] not in {'test', 'static', 'manual'}):
+                            issue('NATIVE_REVIEW_RESOLUTION_VERIFICATION_REQUIRED', field + '.' + key, ['test', 'static', 'manual'] if key == 'kind' else 'nonempty string', value.get(key), fid)
+                    refs = value.get('evidence')
+                    if not isinstance(refs, list) or not refs:
+                        issue('NATIVE_REVIEW_RESOLUTION_VERIFICATION_REQUIRED', field + '.evidence', 'nonempty array of path/sha256 references', refs, fid)
+                    else:
+                        for ref_index, ref in enumerate(refs):
+                            for key in ('path', 'sha256'):
+                                actual = ref.get(key) if isinstance(ref, dict) else None
+                                if not isinstance(actual, str) or not actual.strip():
+                                    issue('NATIVE_REVIEW_RESOLUTION_REFERENCE_REQUIRED', f'{field}.evidence[{ref_index}].{key}', 'nonempty string', actual, fid)
+    if errors:
+        raise ReviewValidationError(errors[0]['code'], errors)
+
+
+def validate_frozen_findings(run, report):
+    """Repair explanations belong in resolutions, outside immutable classification."""
+    expected = run.get('findings', [])
+    actual = report.get('findings', [])
+    if not isinstance(actual, list):
+        invalid('NATIVE_REVIEW_CLASSIFICATION_CHANGED', '$.findings', expected, actual, legacy='NATIVE_REVIEW_TRIAGE_STALE')
+    errors = []
+    for index in range(max(len(expected), len(actual))):
+        before = expected[index] if index < len(expected) else {}
+        after = actual[index] if index < len(actual) else {}
+        if not isinstance(after, dict):
+            invalid('NATIVE_REVIEW_CLASSIFICATION_CHANGED', f'$.findings[{index}]', before, after, legacy='NATIVE_REVIEW_TRIAGE_STALE')
+        for key in sorted(set(before) | set(after)):
+            if key != 'resolved' and before.get(key) != after.get(key):
+                errors.append({'code': 'NATIVE_REVIEW_CLASSIFICATION_CHANGED', 'field': f'$.findings[{index}].{key}',
+                               'finding_id': before.get('id', after.get('id')), 'expected': before.get(key),
+                               'actual': after.get(key), 'stage': 'classification',
+                               'next': 'Restore the frozen classification value; put repair explanations in resolutions[].explanation.'})
+    if errors:
+        raise ReviewValidationError('NATIVE_REVIEW_TRIAGE_STALE', errors)
+
+
+def validate_triage_hashes(repo, run):
+    from scripts.path_guard import repo_file
+    errors = []
+    for name, expected in run.get('triage_hashes', {}).items():
+        path = repo_file(repo, name)
+        actual = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        if expected != actual:
+            errors.append({'code': 'NATIVE_REVIEW_TRIAGE_FILE_CHANGED', 'field': '$.triage_hashes[' + json.dumps(name) + ']',
+                           'path': name, 'expected': expected, 'actual': actual, 'stage': 'classification',
+                           'finding_id': None, 'next': 'Restore the original classified artifact; edit a separate resolution draft.'})
+    if errors:
+        raise ReviewValidationError('NATIVE_REVIEW_TRIAGE_STALE', errors)

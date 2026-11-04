@@ -20,7 +20,7 @@ class ReviewTaskProvenance(unittest.TestCase):
                             'input_sha256': digest(self.inputs), 'existing_session_ids': [],
                             'model': 'model', 'layer': layer, 'task_binding_version': 1}
                      for layer in ['blind-hunter', 'edge-case-hunter', 'verification-gap']}
-        self.work = {'sdd': {'native_reviews': self.runs}}
+        self.work = {'id': 'work-1', 'sdd': {'native_reviews': self.runs}}
 
     def child(self, layer):
         return {'id': 'session-' + layer, 'status': 'active', 'work_item_id': 'work-1',
@@ -82,8 +82,8 @@ class ReviewTaskProvenance(unittest.TestCase):
             self.assertEqual(ticket(run, 'blind-hunter'), child['review_ticket'])
             observe(self.repo, self.work, child, {'prompt': task_marker(self.runs['edge-case-hunter'], 'edge-case-hunter')}, 'prompt_submit')
             self.assertEqual('blind-hunter', child['review_ticket']['layer'])
+            run['execution_binding'] = {'session_id': child['id'], 'host': 'pi'}
             observe(self.repo, self.work, child, {'last_assistant_message': '- Original finding\n'}, 'turn_end')
-        run['execution_binding'] = {'session_id': child['id'], 'host': 'pi'}
         source = self.repo / 'raw.md'
         source.write_text('- Original finding\n')
         with patch('scripts.cao_sessions.load_session', return_value=child):

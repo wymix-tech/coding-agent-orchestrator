@@ -34,8 +34,9 @@ class ProtocolConsistency(RepairCase):
         self.assertIn('Do not classify again', resumed['reviews'][0]['next'])
         (self.repo / 'product.py').write_text('value = 2\n')
         data['findings'][0]['resolved'] = True
-        final = report.parent / 'final.json'
-        final.write_text(json.dumps(data))
+        rc, drafted = self.run_cli('sdd', 'review', 'resolution-draft', '--layer', 'blind-hunter')
+        self.assertEqual(0, rc, drafted)
+        final = self.repo / drafted['report']
         from tests.helpers import bind_fixture_resolution
         self.assertEqual('value = 2\n', (self.repo / 'product.py').read_text())
         bind_fixture_resolution(self.repo, self.read_work(self.wid), 'blind-hunter', final, ['product.py'], 'Product fixture now assigns value 2')
@@ -80,10 +81,12 @@ class ProtocolConsistency(RepairCase):
         (self.repo / raw).write_text('- Actual fixture finding\n')
         from tests.helpers import publish_fixture_review
         publish_fixture_review(self.repo, reviewer, (self.repo / raw).read_text())
-        report = self.repo / '_bmad-output/protocol-triage.json'
-        report.write_text(json.dumps({'run_id': run['id'], 'input_sha256': run['input_sha256'], 'reviewer': reviewer, 'findings_file': raw, 'findings': [{'id': 'finding-1', 'verdict': 'false', 'disposition': 'reject', 'evidence': 'Inspected fixture source'}]}))
-        from tests.helpers import bind_fixture_finding_content
-        bind_fixture_finding_content(self.repo, report)
+        rc, drafted = self.run_cli('sdd', 'review', 'draft', '--layer', 'blind-hunter')
+        self.assertEqual(0, rc, drafted)
+        report = self.repo / drafted['report']
+        value = json.loads(report.read_text())
+        value['findings'][0].update(verdict='false', disposition='reject', evidence='Inspected fixture source')
+        report.write_text(json.dumps(value))
         return report
 
     def test_conflict_blocks_submit_and_resolve_rejects_oneshot(self):

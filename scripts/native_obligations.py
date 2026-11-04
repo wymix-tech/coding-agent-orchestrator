@@ -92,8 +92,13 @@ def dispatch_review_next(records, layers, inputs):
     running = [layer for layer in layers if records[layer].get('status') == 'running']
     if running:
         unbound = [layer for layer in running if not records[layer].get('execution_binding')]
-        return ('Run `cao sdd review resume` to recover existing tickets for ' + ', '.join(running) + '. '
-                + ('Bind each NEW observed child via coordinator --reviewer-session or child reviewer_start for ' + ', '.join(unbound) + '. ' if unbound else '')
+        return (('Launch the unbound existing tickets for ' + ', '.join(unbound) + ': inspect the installed plugin contract, '
+                 'use `cao delegation register --manifest-json <contract-json>` if missing, then '
+                 '`cao delegation launch --plugin <id> --agent <installed-agent>` for exact frozen requests. '
+                 'Bind each NEW observed child via coordinator --reviewer-session or child reviewer_start before inspection. '
+                 'Do not relaunch bound layers. Restarting the host or repeating resume alone cannot bind a reviewer. '
+                 if unbound else '')
+                + 'Run `cao sdd review resume` to recover bound outputs for ' + ', '.join(running) + '. '
                 + 'Collect original native findings; run `cao sdd review draft --layer <layer>` for each layer, preserve generated source references and fill judgments, then `cao sdd review classify` ALL layers before product patches, then `cao sdd review resolve`. Do not begin again; use --restart only to explicitly replace a failed ticket.')
     classified = [layer for layer in layers if records[layer].get('status') == 'classified']
     # Classified reviews deliberately retain the pre-patch code snapshot.
@@ -163,9 +168,29 @@ def review_integrity(repo, work, snapshot=None, inputs=None):
             except (OSError, ValueError, RuntimeError):
                 valid = False
             if not valid:
+                repair_only = run.get('status') == 'passed' and name not in (run.get('triage_hashes') or {})
                 return {'ready': False, 'reason': 'NATIVE_REVIEW_TRIAGE_STALE' if run.get('status') == 'classified' else 'NATIVE_REVIEW_STALE',
-                        'layer': layer, 'file': name}
+                        'layer': layer, 'file': name,
+                        **({'stale_kind': 'repair_evidence', 'next':
+                            'Preserve the reviewer and frozen classification. Run `cao sdd review resolution-draft --layer ' + layer +
+                            ' --refresh`, repair the named evidence reference, and submit the complete report using its route command. Do not restart code review for report repair.'} if repair_only else {})}
     return {'ready': True}
+
+
+def require_repair_integrity(repo, work, snapshot):
+    """Admit evidence refresh only with unchanged review inputs and intact triage."""
+    from copy import deepcopy
+    shadow = deepcopy(work)
+    records = (shadow.get('sdd') or {}).get('native_reviews') or {}
+    current = review_inputs(repo, work, snapshot)
+    for layer, run in records.items():
+        if not isinstance(run, dict) or run.get('status') != 'passed':
+            continue
+        if run.get('inputs') != current:
+            raise ValueError('NATIVE_REVIEW_RUN_STALE_OR_MISMATCH: review inputs changed for ' + layer)
+        run['status'] = 'classified'
+    require_review_integrity(repo, shadow, snapshot)
+    return shadow
 
 
 def require_review_integrity(repo, work, snapshot=None):
@@ -179,6 +204,8 @@ def review_next(repo, work, inputs):
     layers = active_layers(repo, work)
     integrity = review_integrity(repo, work, inputs=inputs)
     if not integrity['ready']:
+        if integrity.get('next'):
+            return integrity['next']
         return ('Review evidence is stale: ' + integrity['reason'] + ' ' + str(integrity.get('layer', '')) + ' ' + str(integrity.get('file', ''))
                 + '. Restore verified original evidence or explicitly restart the affected layer; changed models/common inputs require `cao sdd review prepare --restart` for all layers.')
     for layer in layers:
@@ -521,6 +548,8 @@ def validate_judgments(report, dispatch_route):
 
 
 def classify_review(repo, work, layer, report_path, code_snapshot):
+    from scripts.review_report_registry import assert_registered
+    assert_registered(repo, work, layer, report_path)
     from scripts.review_packages import require_collected
     require_collected(repo, work)
     require_review_integrity(repo, work, code_snapshot)
@@ -542,8 +571,8 @@ def classify_review(repo, work, layer, report_path, code_snapshot):
     if run.get('status') != 'running' or report.get('run_id') != run.get('id') or report.get('input_sha256') != digest(inputs):
         raise ValueError('NATIVE_REVIEW_RUN_STALE_OR_MISMATCH')
     findings_file = provider_artifact(repo, str(report.get('findings_file') or ''), bmad_output_dirs(repo))
-    from scripts.review_observation import validate_source
-    validate_source(repo, run, findings_file)
+    from scripts.review_observation import validate_source_event
+    validate_source_event(repo, run, findings_file, report)
     raw = load_findings(findings_file)
     findings = report.get('findings')
     if not isinstance(raw, list) or not isinstance(findings, list):
@@ -583,18 +612,25 @@ def validate_reviewer(run, report):
 
 
 def resolve_review(repo, work, layer, report_path, code_snapshot):
+    from scripts.review_report_registry import assert_registered
+    assert_registered(repo, work, layer, report_path)
     if not dispatch(work):
         raise ValueError('NATIVE_REVIEW_RESOLVE_NOT_APPLICABLE')
-    state = dispatch_patch_state(repo, work, code_snapshot)
+    shadow = require_repair_integrity(repo, work, code_snapshot)
+    state = dispatch_patch_state(repo, shadow, code_snapshot)
     if not state['ready']:
         raise ValueError(state['reason'])
     if layer not in active_layers(repo, work):
         raise ValueError('NATIVE_REVIEW_LAYER_NOT_ACTIVE')
     run = work['sdd']['native_reviews'].get(layer) or {}
-    if run.get('status') != 'classified':
+    if run.get('status') not in {'classified', 'passed'}:
         raise ValueError('NATIVE_REVIEW_CLASSIFY_REQUIRED')
     path = provider_artifact(repo, report_path, bmad_output_dirs(repo))
     report = read_report(path)
+    from scripts.review_diagnostics import validate_triage_hashes, validate_frozen_findings
+    validate_triage_hashes(repo, run)
+    if 'findings' in report:
+        validate_frozen_findings(run, report)
     report.setdefault('run_id', run.get('id'))
     resolved = report.get('resolved_ids')
     expected = [f['id'] for f in run['findings'] if f['disposition'] == 'patch']
@@ -605,17 +641,23 @@ def resolve_review(repo, work, layer, report_path, code_snapshot):
         raise ValueError('NATIVE_REVIEW_SOURCE_STALE')
     from scripts.review_resolution import validate as validate_resolution
     resolution_hashes, resolution = validate_resolution(repo, work, run, report, current)
-    run.update(status='passed', inputs=current, resolution_evidence=resolution, evidence_hashes={**run['triage_hashes'], **resolution_hashes, path.relative_to(repo).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()})
+    run.update(status='passed', inputs=current, resolution_evidence=resolution, resolution_hashes=resolution_hashes, evidence_hashes={**run['triage_hashes'], **resolution_hashes, path.relative_to(repo).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()})
     return run
 
 
 def submit_review(repo, work, layer, report_path, code_snapshot):
+    from scripts.review_report_registry import assert_registered
+    assert_registered(repo, work, layer, report_path)
     from scripts.review_packages import require_collected
     require_collected(repo, work)
     if dispatch(work):
         raise ValueError('NATIVE_REVIEW_CLASSIFY_REQUIRED: dispatch uses classify before patches, then resolve')
-    require_review_integrity(repo, work, code_snapshot)
     run = (work.get('sdd') or {}).get('native_reviews', {}).get(layer) or {}
+    refreshing = run.get('status') == 'passed'
+    if refreshing:
+        require_repair_integrity(repo, work, code_snapshot)
+    else:
+        require_review_integrity(repo, work, code_snapshot)
     report_file = provider_artifact(repo, report_path, bmad_output_dirs(repo))
     report = read_report(report_file)
     if not isinstance(report, dict):
@@ -631,16 +673,16 @@ def submit_review(repo, work, layer, report_path, code_snapshot):
         raise ValueError('NATIVE_REVIEW_ALL_LAYERS_REQUIRED')
     if any((records.get(key) or {}).get('loopback_required') for key in layers):
         raise ValueError('NATIVE_REVIEW_LOOPBACK_REQUIRED')
-    classified = run.get('status') == 'classified'
+    classified = run.get('status') in {'classified', 'passed'}
     current = review_inputs(repo, work, code_snapshot)
     if classified:
-        if any(hashlib.sha256(repo_file(repo, name).read_bytes()).hexdigest() != sha for name, sha in run.get('triage_hashes', {}).items()):
-            raise ValueError('NATIVE_REVIEW_TRIAGE_STALE')
+        from scripts.review_diagnostics import validate_triage_hashes
+        validate_triage_hashes(repo, run)
         if any((records.get(key) or {}).get('status') not in {'classified', 'passed'} for key in layers):
             raise ValueError('NATIVE_REVIEW_ALL_LAYERS_REQUIRED')
     matching = all(value == current.get(key) for key, value in run.get('inputs', {}).items() if not classified or key != 'code_snapshot')
-    if (run.get('status') not in {'running', 'classified'} or report.get('run_id') != run.get('id')
-            or report.get('input_sha256') != digest(run.get('inputs'))
+    if (run.get('status') not in {'running', 'classified', 'passed'} or report.get('run_id') != run.get('id')
+            or report.get('input_sha256') != run.get('input_sha256', digest(run.get('inputs')))
             or not matching):
         raise ValueError('NATIVE_REVIEW_RUN_STALE_OR_MISMATCH')
     validate_reviewer(run, report)
@@ -648,10 +690,10 @@ def submit_review(repo, work, layer, report_path, code_snapshot):
     findings_file = provider_artifact(repo, str(report.get('findings_file') or ''), bmad_output_dirs(repo))
     if findings_file == report_file or not findings_file.read_text().strip():
         raise ValueError('NATIVE_REVIEW_FINDINGS_REQUIRED')
-    from scripts.review_observation import validate_source
-    validate_source(repo, run, findings_file)
+    from scripts.review_observation import validate_source_event
+    validate_source_event(repo, run, findings_file, report)
     findings = report.get('findings')
-    if not isinstance(findings, list) or not findings or len(findings) != len(load_findings(findings_file)):
+    if not isinstance(findings, list) or len(findings) != len(load_findings(findings_file)):
         raise ValueError('NATIVE_REVIEW_TRIAGE_REQUIRED')
     if classified and findings_file.relative_to(repo).as_posix() not in run.get('triage_hashes', {}):
         raise ValueError('NATIVE_REVIEW_TRIAGE_STALE')
@@ -660,8 +702,9 @@ def submit_review(repo, work, layer, report_path, code_snapshot):
     _, loopback = validate_judgments(report, False)
     if loopback:
         raise ValueError('NATIVE_REVIEW_LOOPBACK_REQUIRED')
-    if classified and [{k: v for k, v in f.items() if k != 'resolved'} for f in findings] != [{k: v for k, v in f.items() if k != 'resolved'} for f in run['findings']]:
-        raise ValueError('NATIVE_REVIEW_TRIAGE_STALE')
+    if classified:
+        from scripts.review_diagnostics import validate_frozen_findings
+        validate_frozen_findings(run, report)
     ids = set()
     for finding in findings:
         validate_finding_policy(finding, False)
@@ -675,7 +718,7 @@ def submit_review(repo, work, layer, report_path, code_snapshot):
         ids.add(finding['id'])
     from scripts.review_resolution import validate as validate_resolution
     resolution_hashes, resolution = validate_resolution(repo, work, run, report, current)
-    run.update(status='passed', inputs=current, resolution_evidence=resolution, report=report_file.relative_to(repo.resolve()).as_posix(), reviewer=reviewer,
+    run.update(status='passed', inputs=current, resolution_evidence=resolution, resolution_hashes=resolution_hashes, report=report_file.relative_to(repo.resolve()).as_posix(), reviewer=reviewer,
                evidence_hashes={**(run.get('triage_hashes') or {}), **resolution_hashes, **{path.relative_to(repo.resolve()).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                                 for path in (report_file, findings_file)}})
     return run

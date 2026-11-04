@@ -106,7 +106,7 @@ def project_prerequisite(repo, work=None, scopes=None):
         state = project_state(repo, selected_scopes(load_context(repo), scopes, work), work=work)
     if state['ready']:
         return None
-    return {'type': 'agent', 'owner': 'project', 'stage': 'verification_setup' if state['reason'] in {'VERIFICATION_BASELINE_REQUIRED', 'PROJECT_VERIFICATION_CHECK_REQUIRED', 'PROJECT_VERIFICATION_SCRIPTS_REQUIRED'} else 'project_setup', 'instruction': state['next'] + ' ' + technology_instruction('cao'),
+    return {'type': 'agent', 'owner': 'project', 'stage': 'verification_setup' if state['reason'] in {'VERIFICATION_BASELINE_REQUIRED', 'PROJECT_VERIFICATION_CHECK_REQUIRED', 'PROJECT_VERIFICATION_SCRIPTS_REQUIRED', 'PROJECT_JAVA_RUNTIME_MISMATCH'} else 'project_setup', 'instruction': state['next'] + ' ' + technology_instruction('cao'),
             'reason': state['reason'], 'project_state': state}
 
 

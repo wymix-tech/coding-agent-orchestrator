@@ -17,6 +17,8 @@ NATIVE_ROOTS = {'_bmad-output', '_bmad', '.agents', '.pi', 'openspec', '.specify
 def inventory(repo, work):
     from scripts.review_scope import acceptance_review_scope
     excluded, _ = acceptance_review_scope(repo, work)
+    from scripts.review_artifacts import outputs
+    excluded = set(excluded) | outputs(repo, work)
     files = []
     from scripts.bmad_project import output_dirs
     roots = NATIVE_ROOTS | set(output_dirs(repo)) if (work.get('sdd') or {}).get('provider') == 'bmad' else NATIVE_ROOTS
@@ -79,6 +81,8 @@ def freeze(repo, work, expected_snapshot):
             keys = {path_key(path) for path in tracked}
             from scripts.review_scope import acceptance_review_scope
             excluded, _ = acceptance_review_scope(repo, work)
+            from scripts.review_artifacts import outputs
+            excluded = set(excluded) | outputs(repo, work)
             def included(path):
                 from scripts.bmad_project import output_dirs
                 roots = NATIVE_ROOTS | set(output_dirs(repo)) if (work.get('sdd') or {}).get('provider') == 'bmad' else NATIVE_ROOTS

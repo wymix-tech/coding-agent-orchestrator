@@ -15,7 +15,7 @@ class ScopeTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.repo = pathlib.Path(temporary.name)
+        self.repo = pathlib.Path(temporary.name).resolve()
 
     def write(self, relative, content="one"):
         path = self.repo / relative
@@ -31,6 +31,41 @@ class ScopeTests(unittest.TestCase):
     def git(self, *args):
         result = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_generated_reports_are_independent_of_stack_and_suffix(self):
+        for root in ('target/', 'coverage/', 'dist/', 'htmlcov/', 'TestResults/', 'artifacts/custom/'):
+            with self.subTest(root=root):
+                self.configure(outputs=[root])
+                before = code_snapshot(self.repo)
+                for name in ('assets/viewer.js', 'source/example.py', 'README.md', 'config.yml', 'package.json'):
+                    self.write(root + name, 'generated report')
+                self.assertEqual(before, code_snapshot(self.repo))
+
+    def test_explicit_report_input_cannot_be_hidden_by_parent_output(self):
+        from scripts.snapshot_scope import validate_scope
+        self.configure(outputs=['artifacts/'])
+        cfg = config(self.repo)
+        cfg['rules'] = {'files': ['artifacts/report/config.yml']}
+        with self.assertRaisesRegex(ValueError, 'SNAPSHOT_SCOPE_PROTECTED'):
+            validate_scope(self.repo, cfg)
+
+    def test_architecture_input_roots_override_outputs(self):
+        from unittest.mock import patch
+        from scripts.snapshot_scope import validate_scope
+        self.write('.orchestrator/project/architecture/root/SKILL.md', 'contract')
+        cfg = {'verification': {'scripts': [], 'outputs': ['artifacts/']}}
+        with patch('scripts.project_architecture.parse', return_value={
+                'source_roots': ['artifacts/custom-code'], 'test_roots': []}):
+            with self.assertRaisesRegex(ValueError, 'SNAPSHOT_SCOPE_PROTECTED'):
+                validate_scope(self.repo, cfg)
+
+    def test_verification_script_inside_output_is_protected(self):
+        from scripts.snapshot_scope import validate_scope
+        cfg = {'verification': {'outputs': ['artifacts/'], 'scripts': [
+            {'name': 'tests', 'command': 'python3 artifacts/check.py', 'required': True, 'gates': ['tests']}]}}
+        self.write('artifacts/check.py', 'pass')
+        with self.assertRaisesRegex(ValueError, 'SNAPSHOT_SCOPE_PROTECTED'):
+            validate_scope(self.repo, cfg)
 
     def test_source_directories_are_not_ignored_in_git_or_plain_projects(self):
         for git in (False, True):
@@ -85,7 +120,7 @@ class ScopeTests(unittest.TestCase):
         self.write("reports/input.json")
         self.git("add", "reports/input.json")
         for output in ("../outside.xml", "/tmp/report.xml", "./", "**", "src/", "tests/",
-                       "scripts/", ".orchestrator/", "requirements/", "AGENTS.md", "run_checks.py",
+                       "scripts/", ".orchestrator/", "requirements/", "AGENTS.md",
                        "reports/"):
             with self.subTest(output=output):
                 self.configure(outputs=[output])
@@ -158,15 +193,14 @@ class ScopeTests(unittest.TestCase):
             # Declare each module independently; other outputs remain ordinary
             # snapshot inputs in this deliberately small configuration fixture.
 
-    def test_output_resource_exemption_cannot_hide_arbitrary_source(self):
+    def test_generated_source_is_allowed_but_tracked_output_is_rejected(self):
         self.write('pom.xml', 'build manifest')
         self.configure(outputs=['target/'])
         self.write('src/main/resources/application.yml')
         self.write('target/classes/application.yml')
         code_snapshot(self.repo)
         injected = self.write('target/classes/hidden.py', 'business logic')
-        with self.assertRaisesRegex(ValueError, 'SNAPSHOT_SCOPE_PROTECTED'):
-            code_snapshot(self.repo)
+        code_snapshot(self.repo)  # Untracked generated source is part of the output contract.
         injected.unlink()
         self.git('init', '-q')
         self.git('add', '-f', 'target/classes/application.yml')
@@ -177,8 +211,7 @@ class ScopeTests(unittest.TestCase):
         source = self.write('src/main/resources/application.yaml')
         self.write('target/classes/application.yaml')
         self.configure(outputs=['target/'])
-        with self.assertRaisesRegex(ValueError, 'SNAPSHOT_SCOPE_PROTECTED'):
-            code_snapshot(self.repo)
+        code_snapshot(self.repo)  # Output semantics do not depend on a build manifest.
         self.write('pom.xml')
         before = code_snapshot(self.repo)
         source.unlink()
@@ -205,12 +238,13 @@ class OutputVerificationTests(RepairCase):
         wrapper.write_text("from pathlib import Path\nimport time, subprocess, sys\n"
                            "result = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'acceptance-tests'])\n"
                            "Path('coverage.xml').write_text(str(time.time_ns()))\n" +
+                           ("Path('reports').mkdir(exist_ok=True)\nPath('reports/viewer.js').write_text(str(time.time_ns()))\n" if declared else "") +
                            ("Path('product.py').write_text(str(time.time_ns()))\n" if mutate else "") +
                            "raise SystemExit(result.returncode)\n")
         command = f'"{sys.executable}" run_checks.py'
         args = ["verification", "configure", "--replace", "--test-script", command]
         if declared:
-            args.extend(["--output", "coverage.xml"])
+            args.extend(["--output", "coverage.xml", "--output", "reports/"])
         rc, out = self.run_cli(*args)
         self.assertEqual(rc, 0, out)
         self.start(profile="standard")

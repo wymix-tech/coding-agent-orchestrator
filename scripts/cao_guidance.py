@@ -207,7 +207,8 @@ def agent_guidance(repo: Path, work: dict[str, Any] | None, mode: str | None = N
     reason = (next_action or {}).get("reason", "")
     contracts = action_files(reason, work)
     sdd = (work or {}).get('sdd') or {}
-    if stage in {'execution', 'completion'} and sdd.get('provider') == 'bmad' and sdd.get('route_decision'):
+    if (stage in {'execution', 'completion'} and sdd.get('provider') == 'bmad' and sdd.get('route_decision')
+            and reason != 'NATIVE_IMPLEMENTATION_CONTINUE'):
         review_contract = CONTRACT_FILES['bmad_dispatch_review' if dispatch_review(work) else 'bmad_oneshot_review']
         if review_contract not in contracts:
             contracts.append(review_contract)

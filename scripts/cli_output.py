@@ -57,7 +57,12 @@ def agent_view(value):
             if key in {'completion_evidence', 'native_completion_evidence', 'native_completion', 'task_acceptance'}:
                 return {k: walk(v, k) for k, v in item.items() if k in {'ready', 'fresh', 'state', 'reason', 'error', 'next',
                         'reports', 'pending_gates', 'covered_gates', 'evidence_protocol', 'changed_inputs', 'changed_domains',
-                        'changed_paths', 'affected_evidence', 'still_valid_evidence', 'owner'}}
+                        'changed_paths', 'affected_evidence', 'still_valid_evidence', 'owner',
+                        'freshness', 'next_commands', 'diagnostics', 'available_execution',
+                        'changed_paths_total', 'changed_paths_truncated', 'review_impact',
+                        'refresh_code_review', 'refresh_native_completion', 'refresh_project_baseline',
+                        'output_boundary_changed', 'output_boundary_only', 'output_boundary_paths',
+                        'output_boundary_paths_total'}}
             result = {}
             for name, val in item.items():
                 if name in history_keys:

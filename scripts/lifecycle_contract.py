@@ -42,6 +42,55 @@ def inputs(repo, work, technical=None):
 
 
 def evidence_state(repo, work, *, evaluation=None):
+    """Keep completion policy authoritative and enrich every recovery response."""
+    state = _evidence_state(repo, work, evaluation=evaluation)
+    if state.get('ready'):
+        return state
+    from scripts.native_execution import receipts, explain_receipt, execution_guidance
+    record = (work.get('sdd') or {}).get('completion_evidence') or {}
+    executions = receipts(work)
+    latest = executions[-1] if executions else {}
+    canonical = latest.get('canonical_report')
+    latest_refs = [ref for ref in latest.get('reports', []) if not canonical or ref.get('path') == canonical]
+    latest_refs = latest_refs or latest.get('reports', [])[:1]
+    refs = record.get('reports') or latest_refs
+    explanation = state.get('freshness')
+    try:
+        if explanation is None:
+            explanation = explain_receipt(repo, work, refs, binding=record or None)
+        available = (explain_receipt(repo, work, latest_refs)
+                     if latest_refs and latest_refs != refs else explanation)
+    except (ValueError, OSError, RuntimeError, KeyError):
+        explanation = {'fresh': False, 'reason': 'input_stale', 'error': 'NATIVE_COMPLETION_SOURCE_INVALID',
+                       'diagnostics': {'refresh_native_completion': True},
+                       'next_commands': execution_guidance(repo, work, latest)}
+        available = explanation
+    guidance = available if available['fresh'] else explanation
+    state = {**explanation.get('diagnostics', {}), **state,
+             'freshness': explanation, 'diagnostics': explanation.get('diagnostics', {}),
+             'next_commands': guidance.get('next_commands', [])}
+    if available is not explanation and available['fresh']:
+        state['available_execution'] = available
+    if isinstance(state.get('changed_paths'), list):
+        paths = state['changed_paths']
+        state['changed_paths_total'] = max(len(paths), state.get('changed_paths_total', 0))
+        state['changed_paths_truncated'] = state['changed_paths_total'] > 20
+        state['changed_paths'] = paths[:20]
+    if state['reason'] == 'NATIVE_COMPLETION_EVIDENCE_REQUIRED':
+        if explanation['reason'] not in {'unobserved', 'current'}:
+            state.update(state='blocked' if explanation['reason'] == 'failed_or_unresolved' else 'stale',
+                         reason=explanation['error'],
+                         next='Inspect the changed execution inputs, rerun the recorded command, then bind its new canonical report. Preserve unaffected native review history.')
+        elif explanation['fresh']:
+            state['next'] = 'Bind the current execution canonical report using next_commands; completion evidence is not bound yet.'
+    if available is not explanation and available['fresh'] and state['reason'] in {
+            'NATIVE_COMPLETION_EVIDENCE_STALE', 'NATIVE_COMPLETION_REEXECUTION_REQUIRED',
+            'NATIVE_COMPLETION_REPORT_CHANGED', 'NATIVE_COMPLETION_EVIDENCE_REQUIRED'}:
+        state['next'] = 'Bind the available current execution canonical report using next_commands; preserve the prior binding as history.'
+    return state
+
+
+def _evidence_state(repo, work, *, evaluation=None):
     """Validate original native reports; never execute a second acceptance suite."""
     from scripts.cao_runtime import sha256_file
     from scripts.cao_provider_workflows import provider_output_dirs
@@ -54,10 +103,13 @@ def evidence_state(repo, work, *, evaluation=None):
         return {**pending, 'state': 'stale', 'reason': 'NATIVE_PRODUCT_REPAIR_REQUIRED',
                 'changed_inputs': ['native_product_repair'],
                 'next': 'Reopen the affected native task, repair and complete its native review/acceptance. Capture its actual command output with cao lifecycle execute, then bind that report.'}
-    from scripts.native_execution import receipts
+    from scripts.native_execution import receipts, explain_receipt
     executions = receipts(work)
     if executions and executions[-1].get('status') != 'passed':
+        explanation = explain_receipt(repo, work, record.get('reports') or [])
         return {**pending, 'state': 'blocked', 'reason': 'NATIVE_EXECUTION_NOT_PASSED',
+                'freshness': explanation, 'diagnostics': explanation['diagnostics'],
+                'next_commands': explanation['next_commands'],
                 'next': 'Inspect the native execution runtime and resolve its failure before explicitly rerunning the native command.'}
     if not record:
         return pending
@@ -67,6 +119,12 @@ def evidence_state(repo, work, *, evaluation=None):
         if repair:
             return {**pending, 'state': 'blocked', 'reason': 'NATIVE_COMPLETION_REPAIR_PAUSED' if repair['paused'] else repair['reason'],
                     'repair': repair, 'next': 'Correct the original native report/source error, then bind the corrected evidence; do not repeat code reviews for report repair.'}
+        explanation = explain_receipt(repo, work, record.get('reports') or [], binding=record)
+        if not explanation['fresh'] and explanation['reason'] != 'unobserved':
+            return {**pending, 'state': 'blocked' if explanation['reason'] == 'failed_or_unresolved' else 'stale',
+                    'reason': explanation['error'], 'freshness': explanation, **explanation['diagnostics'],
+                    'diagnostics': explanation['diagnostics'], 'next_commands': explanation['next_commands'],
+                    'next': 'Inspect the reported execution and changed paths, rerun its recorded command, then bind the new canonical report. Preserve unaffected native review history.'}
         from scripts.evidence_domains import capture, changed as domain_changes
         commands = [command for row in record.get('observations', []) for command in row.get('commands', [])]
         evaluation = evaluation if evaluation is not None else {}
@@ -111,6 +169,12 @@ def evidence_state(repo, work, *, evaluation=None):
                 'inputs': current, 'provenance': record.get('provenance'), 'observations': record.get('observations'), **diagnostics,
                 'note': 'Bound native execution evidence, not a second CAO functional acceptance run.'}
     except (ValueError, OSError, RuntimeError, KeyError) as exc:
+        if hasattr(exc, 'receipt_explanation'):
+            explanation = exc.receipt_explanation
+            return {**pending, 'state': 'blocked' if explanation['reason'] == 'failed_or_unresolved' else 'stale',
+                    'reason': explanation['error'], 'freshness': explanation, **explanation['diagnostics'],
+                    'diagnostics': explanation['diagnostics'], 'next_commands': explanation['next_commands'],
+                    'next': 'Inspect the changed execution inputs, rerun the recorded command, and bind the new canonical report.'}
         return {**pending, 'state': 'blocked', 'reason': 'NATIVE_COMPLETION_SOURCE_INVALID', 'error': str(exc)}
 
 
@@ -168,12 +232,18 @@ def next_action(repo, work, *, native=None, evidence=None, current_inputs=None):
     native = prerequisites(repo, work) if native is None else native
     if not native['ready']:
         blocker = native['blockers'][0]
+        from scripts.native_review_navigation import initial_implementation_action
+        implementation = initial_implementation_action(repo, work, blocker)
+        if implementation:
+            return implementation
         return {'type': 'agent', 'stage': 'verification_setup' if blocker.get('obligation') == 'baseline' else 'execution', 'reason': blocker.get('reason'),
                 'blocker': blocker, 'instruction': blocker.get('next') or 'Run `cao conformance check` and resolve the reported native obligation before binding completion evidence.'}
     evidence = evidence_state(repo, work) if evidence is None else evidence
     if not evidence['ready']:
-        return {'type': 'agent', 'stage': 'execution' if evidence.get('changed_inputs') else 'completion',
-                'reason': evidence['reason'], 'blocker': evidence, 'instruction': evidence['next']}
+        recovery = (evidence.get('freshness') or {}).get('reason')
+        return {'type': 'agent', 'stage': 'execution' if evidence.get('changed_inputs') or recovery in {'input_stale', 'generation_stale', 'report_changed', 'failed_or_unresolved'} else 'completion',
+                'reason': evidence['reason'], 'blocker': evidence, 'instruction': evidence['next'],
+                'next_commands': evidence.get('next_commands', [])}
     from scripts.cao_completion import verification_inputs
     from scripts.cao_runtime import config
     from scripts.completion_policy import verification_fresh
@@ -232,7 +302,8 @@ def binding_command(args):
             args.report = list(dict.fromkeys(args.report + select(repo, work, args.evidence)))
         if not args.report:
             raise ValueError('NATIVE_COMPLETION_REPORT_REQUIRED')
-        from scripts.native_execution import receipts
+        from scripts.native_execution import receipts, resolve_report
+        args.report = list(dict.fromkeys(resolve_report(repo, work, name) for name in args.report))
         reports = []
         candidate = deepcopy(work)
         old_reports = [ref['path'] for ref in (work['sdd'].get('completion_evidence') or {}).get('reports', [])]
@@ -275,7 +346,7 @@ def binding_command(args):
                   'provenance': {'kind': 'native_workflow_binding', 'workflow': workflow.get('name'),
                                  'execution': deepcopy(workflow.get('execution')),
                                  'review_ids': [v.get('id') for v in (sdd.get('native_reviews') or {}).values() if isinstance(v, dict) and v.get('id')]}}
-        from scripts.native_execution import receipt_matches, receipts
+        from scripts.native_execution import receipt_matches, receipts, explain_receipt, receipt_error
         previous = sdd.get('completion_evidence') or {}
         from scripts.evidence_domains import changed as changed_domains
         material_changes = set(changed_domains(previous.get('domains', {}), record['domains'])['changed_domains']) & {'product', 'native_sources', 'native_scope', 'native_dependencies', 'policy'}
@@ -287,7 +358,7 @@ def binding_command(args):
                              if not (observation.get('check_records') and set(observation['evidence_types']) <= {'acceptance_result', 'security_result', 'manual_result'})]
         if (execution_reports and (changed_native_inputs or receipts(candidate) or (sdd.get('completion_repair') or {}).get('kind') == 'product')
                 and not receipt_matches(repo, candidate, execution_reports, binding=previous)):
-            raise ValueError('NATIVE_COMPLETION_REEXECUTION_REQUIRED: run the affected native command with cao lifecycle execute --command <native-command> --report <native-log>, then bind its actual output')
+            raise receipt_error(explain_receipt(repo, candidate, execution_reports, binding=previous))
         record['provenance']['report_authorities'] = [
             {'path': ref['path'], 'authority': 'observed_execution' if receipt_matches(repo, candidate, [ref], binding=previous) else 'native_result_declaration'}
             for ref in reports]
@@ -357,7 +428,10 @@ def command(args):
             if not work or not enabled(work) or work.get('status') != 'active':
                 raise
             row = record(repo, work, args.report, error, request)
-            print(json.dumps(response(row), ensure_ascii=False))
+            result = response(row)
+            if hasattr(error, 'receipt_explanation'):
+                result.update(freshness=error.receipt_explanation, diagnostics=error.diagnostics, next_commands=error.next_commands)
+            print(json.dumps(result, ensure_ascii=False))
             return 2
 
 

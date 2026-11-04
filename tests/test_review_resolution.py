@@ -59,10 +59,10 @@ class FindingResolution(unittest.TestCase):
     def test_test_or_static_claim_requires_actual_current_execution(self):
         for kind in ('test', 'static'):
             self.report['resolutions'][0]['verification'][0]['kind'] = kind
-            with patch('scripts.native_execution.receipt_matches', return_value=False):
+            with patch('scripts.native_execution.explain_receipt', return_value={'fresh': False, 'reason': 'unobserved', 'diagnostics': {}}):
                 with self.assertRaisesRegex(ValueError, 'EXECUTION_REQUIRED'):
                     self.verify()
-            with patch('scripts.native_execution.receipt_matches', return_value=True):
+            with patch('scripts.native_execution.explain_receipt', return_value={'fresh': True, 'reason': 'current'}):
                 self.assertEqual(['observed_execution'], self.verify()[1]['items'][0]['verification_authorities'])
 
     def test_missing_assertions_or_changed_evidence_rejected(self):

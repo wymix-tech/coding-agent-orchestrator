@@ -287,6 +287,17 @@ def cmd_sdd_workflow(args: argparse.Namespace) -> int:
     print(json.dumps({"ok": True, "work_item": work_summary(work), "workflow": sdd.get("workflow")}, ensure_ascii=False, indent=2)); return 0
 
 
+def spec_binding_output(repo, work, status, binding):
+    output = {'ok': True, 'status': status, 'binding': binding, 'native_sync': native_sync_state(repo, work)}
+    from scripts.lifecycle_contract import enabled, next_action
+    if enabled(work):
+        current = next_action(repo, work)
+        output.update(next_action=current, next=current['instruction'])
+    elif status == 'bound':
+        output['next'] = 'Follow the native implementation/review workflow. After reviewing any SPEC changes, rebind if needed, run configured `cao verify`, then `cao done`.'
+    return output
+
+
 @locked_command
 def cmd_sdd_spec(args: argparse.Namespace) -> int:
     repo = repo_root(args.repo); ensure_initialized(repo)
@@ -299,7 +310,7 @@ def cmd_sdd_spec(args: argparse.Namespace) -> int:
         previous = work["sdd"].get("spec_binding")
         if previous == binding:
             reconcile_native_sdd_state(repo, work)
-            print(json.dumps({"ok": True, "status": "unchanged", "binding": binding, "native_sync": native_sync_state(repo, work)}, ensure_ascii=False)); return 0
+            print(json.dumps(spec_binding_output(repo, work, 'unchanged', binding), ensure_ascii=False)); return 0
         if previous and not args.replace:
             raise ValueError("LIGHT_SPEC_REPLACE_REQUIRED")
     except ValueError as exc:
@@ -314,12 +325,21 @@ def cmd_sdd_spec(args: argparse.Namespace) -> int:
                        "binding_sha256": binding_digest(binding), "occurred_at": now()})
     save_work(repo, work)
     reconcile_native_sdd_state(repo, work)
-    print(json.dumps({"ok": True, "status": "bound", "binding": binding,
-                      "native_sync": native_sync_state(repo, work),
-                      "next": "Follow the native implementation/review workflow. After reviewing any SPEC changes, rebind if needed, run configured `cao verify`, then `cao done`."}, ensure_ascii=False)); return 0
+    print(json.dumps(spec_binding_output(repo, work, 'bound', binding), ensure_ascii=False)); return 0
 
 
 def cmd_sdd_review(args: argparse.Namespace) -> int:
+    if args.review_action == 'report-check':
+        from scripts.review_report_validation import check
+        repo = repo_root(args.repo)
+        work = resolve_work(repo, args.work)
+        if not work:
+            print(json.dumps({'ok': False, 'error': 'NO_ACTIVE_WORK_ITEM'})); return 2
+        output = check(repo, work, args.layer, args.report)
+        from scripts.review_guidance import enrich_review_output
+        enrich_review_output(work, args.review_action, args.layer, output, repo=repo)
+        print(json.dumps(output, ensure_ascii=False))
+        return 0 if output['ok'] else 2
     # A review experiment must not hold the repository state lock while tests run.
     if args.review_action == 'check':
         from scripts.state_store import repo_transaction
@@ -357,7 +377,7 @@ def _cmd_sdd_review_locked(args: argparse.Namespace) -> int:
         if work.get('sdd', {}).get('provider') != 'bmad':
             raise ValueError('NATIVE_REVIEW_NOT_APPLICABLE')
         from scripts.native_obligations import require_review_integrity
-        if args.review_action not in {'begin', 'prepare', 'status', 'diagnose', 'recover', 'resume', 'migrate', 'loopback'}:
+        if args.review_action not in {'begin', 'prepare', 'status', 'diagnose', 'recover', 'resume', 'migrate', 'loopback', 'resolution-draft', 'report-prepare', 'report-check', 'submit', 'resolve'}:
             require_review_integrity(repo, work)
         records = work.setdefault("sdd", {}).setdefault("native_reviews", {})
         identity = host_session_identity(None)
@@ -407,23 +427,42 @@ def _cmd_sdd_review_locked(args: argparse.Namespace) -> int:
         elif args.review_action == 'migrate':
             from scripts.review_migration import migrate
             output = migrate(repo, work, apply=args.apply, rollback=args.rollback)
+            from scripts.review_guidance import enrich_review_output
+            enrich_review_output(work, args.review_action, getattr(args, 'layer', None), output, repo=repo)
             print(json.dumps(output, ensure_ascii=False)); return 0 if output['ok'] else 2
+        elif args.review_action == 'report-prepare':
+            from scripts.review_report_registry import prepare
+            output = prepare(repo, work, args.layer, args.output, adopt=args.adopt)
+            save_work(repo, work)
+            from scripts.review_guidance import enrich_review_output
+            enrich_review_output(work, args.review_action, getattr(args, 'layer', None), output, repo=repo)
+            print(json.dumps(output, ensure_ascii=False)); return 0
         elif args.review_action == 'resolution-draft':
             from scripts.review_resolution import draft
-            output = draft(repo, work, args.layer, refresh=args.refresh)
+            output = draft(repo, work, args.layer, refresh=args.refresh, output=getattr(args, 'output', None))
+            save_work(repo, work)
+            from scripts.review_guidance import enrich_review_output
+            enrich_review_output(work, args.review_action, getattr(args, 'layer', None), output, repo=repo)
             print(json.dumps(output, ensure_ascii=False)); return 0
         elif args.review_action == 'resume':
             from scripts.review_resume import resume
             output = resume(repo, work, getattr(args, 'layer', None), args.transcript)
+            from scripts.review_guidance import enrich_review_output
+            enrich_review_output(work, args.review_action, getattr(args, 'layer', None), output, repo=repo)
             print(json.dumps(output, ensure_ascii=False)); return 0 if output['ok'] else 2
         elif args.review_action in {'diagnose', 'recover'}:
             from scripts.review_observation import diagnose, recover
             output = (diagnose(repo, work, args.layer) if args.review_action == 'diagnose'
                       else recover(repo, work, args.layer, args.source))
+            from scripts.review_guidance import enrich_review_output
+            enrich_review_output(work, args.review_action, getattr(args, 'layer', None), output, repo=repo)
             print(json.dumps(output, ensure_ascii=False)); return 0
         elif args.review_action == 'draft':
             from scripts.review_dispatch import draft_report
             output = draft_report(repo, work, args.layer, args.source)
+            save_work(repo, work)
+            from scripts.review_guidance import enrich_review_output
+            enrich_review_output(work, args.review_action, getattr(args, 'layer', None), output, repo=repo)
             print(json.dumps(output, ensure_ascii=False)); return 0
         elif args.review_action == 'status':
             from scripts.native_obligations import review_state
@@ -437,11 +476,15 @@ def _cmd_sdd_review_locked(args: argparse.Namespace) -> int:
                 history = work['sdd'].get('native_review_history', [])
                 output['history'] = history[-args.limit:]
                 output['history_total'] = len(history)
+            from scripts.review_guidance import enrich_review_output
+            enrich_review_output(work, args.review_action, getattr(args, 'layer', None), output, repo=repo)
             print(json.dumps(output, ensure_ascii=False)); return 0
         elif args.review_action == 'findings':
             source = provider_artifact(repo, args.source, bmad_output_dirs(repo))
             output = {'ok': True, 'source': source.relative_to(repo).as_posix(),
                       'source_sha256': sha256_file(source), 'findings': load_findings(source)}
+            from scripts.review_guidance import enrich_review_output
+            enrich_review_output(work, args.review_action, getattr(args, 'layer', None), output, repo=repo)
             print(json.dumps(output, ensure_ascii=False)); return 0
         elif args.review_action == "import":
             # Import uses exactly the native validators and original execution binding.
@@ -468,4 +511,6 @@ def _cmd_sdd_review_locked(args: argparse.Namespace) -> int:
     except (ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
         from scripts.review_diagnostics import failure
         print(json.dumps(failure(repo, work, args, exc), ensure_ascii=False)); return 2
+    from scripts.review_guidance import enrich_review_output
+    enrich_review_output(work, args.review_action, getattr(args, 'layer', None), output, repo=repo)
     print(json.dumps(output, ensure_ascii=False)); return 0

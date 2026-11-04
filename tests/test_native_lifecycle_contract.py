@@ -43,6 +43,73 @@ class NativeLifecycle(unittest.TestCase):
     def bind(self):
         return self.check('lifecycle', 'bind', '--report', 'openspec/completion.md')
 
+    def test_repeated_execute_preserves_bound_report_bytes(self):
+        self.bind()
+        import shlex
+        command = f'{shlex.quote(sys.executable)} preparation_suite.py'
+        first = self.check('lifecycle', 'execute', '--command', command, '--report', 'openspec/repeated.log')['execution']
+        ref = first['reports'][0]
+        original = (self.repo / ref['path']).read_bytes()
+        second = self.check('lifecycle', 'execute', '--command', command, '--report', 'openspec/repeated.log')['execution']
+        self.assertEqual(original, (self.repo / ref['path']).read_bytes())
+        self.assertNotEqual(ref['path'], second['reports'][0]['path'])
+        self.assertEqual('openspec/repeated.log', second['requested_report'])
+        self.check('lifecycle', 'bind', '--report', 'openspec/repeated.log')
+        self.assertEqual(second['reports'][0], self.work()['sdd']['completion_evidence']['reports'][0])
+
+    def test_occupied_configuration_cannot_be_registered_as_execution_output(self):
+        from scripts.lifecycle_contract import inputs
+        self.bind()
+        path = self.repo / 'openspec/runtime-config.yaml'
+        path.write_text('feature_enabled: true\n')
+        before = inputs(self.repo, self.work())['code_snapshot']
+        rc, out = self.cli('lifecycle', 'execute', '--command', __import__('shlex').quote(sys.executable) + ' preparation_suite.py',
+                           '--report', 'openspec/runtime-config.yaml')
+        self.assertEqual(2, rc, out)
+        self.assertIn('REPORT_PATH_OCCUPIED', out['error'])
+        self.assertEqual(before, inputs(self.repo, self.work())['code_snapshot'])
+        path.write_text('feature_enabled: false\n')
+        self.assertNotEqual(before, inputs(self.repo, self.work())['code_snapshot'])
+
+    def test_latest_failed_execution_blocks_old_success_and_preserves_logs(self):
+        from unittest.mock import patch
+        import os
+        self.bind()
+        script = self.repo / 'preparation_suite.py'
+        script.write_text("import os, sys\nif os.environ.get('FIXTURE_NATIVE_FORCE_FAIL'): sys.exit(1)\n" + script.read_text())
+        first = self.check('lifecycle', 'execute', '--command', __import__('shlex').quote(sys.executable) + ' preparation_suite.py',
+                           '--report', 'openspec/repeated.log')['execution']
+        old = (self.repo / first['reports'][0]['path']).read_bytes()
+        with patch.dict(self.fixture.env, {'FIXTURE_NATIVE_FORCE_FAIL': '1'}):
+            rc, out = self.cli('lifecycle', 'execute', '--command', __import__('shlex').quote(sys.executable) + ' preparation_suite.py',
+                               '--report', 'openspec/repeated.log')
+        self.assertEqual(2, rc, out)
+        failed = out['execution']
+        self.assertEqual('failed', failed['status'])
+        self.assertTrue((self.repo / failed['reports'][0]['path']).is_file())
+        self.assertEqual(old, (self.repo / first['reports'][0]['path']).read_bytes())
+        from scripts.native_execution import receipt_matches
+        self.assertFalse(receipt_matches(self.repo, self.work(), [first['reports'][0]]))
+        self.assertEqual(2, self.cli('lifecycle', 'bind', '--report', first['reports'][0]['path'])[0])
+
+    def test_lost_host_execution_requires_explicit_retry_and_is_not_certified(self):
+        from scripts.cao_work_store import save_work
+        self.bind()
+        work = self.work()
+        work['sdd']['native_host_executions'] = [{'run_id': 'lost-host-check', 'status': 'running',
+                                                'observation_sequence': 1, 'at': 1}]
+        save_work(self.repo, work)
+        command = __import__('shlex').quote(sys.executable) + ' preparation_suite.py'
+        args = ('lifecycle', 'execute', '--command', command, '--report', 'openspec/retried.log')
+        rc, blocked = self.cli(*args)
+        self.assertEqual(2, rc)
+        self.assertIn('HOST_RETRY_REQUIRED', blocked['error'])
+        self.check(*args, '--retry-of', 'lost-host-check')
+        prior = self.work()['sdd']['native_host_executions'][0]
+        self.assertEqual('abandoned', prior['status'])
+        self.assertEqual('explicit_retry', prior['resolution']['kind'])
+        self.check('lifecycle', 'bind', '--report', 'openspec/retried.log')
+
     def test_new_work_defaults_to_native_contract_and_no_executor(self):
         self.assertEqual(2, self.work()['lifecycle_contract'])
         self.assertNotIn('acceptance', self.work()['sdd'])
@@ -296,3 +363,36 @@ class NativeLifecycle(unittest.TestCase):
         rc, out = self.cli('conformance', 'check')
         self.assertEqual(rc, 2, out)
         self.assertFalse(out['ready'])
+
+    def test_source_only_staleness_explains_and_replays_recorded_command(self):
+        """A completed SPEC changes execution inputs without inventing a new check."""
+        import shlex
+        self.bind()
+        command = shlex.quote(sys.executable) + ' preparation_suite.py'
+        first = self.check('lifecycle', 'execute', '--command', command,
+                           '--report', 'openspec/source-refresh.log')['execution']
+        canonical = first['reports'][0]['path']
+        self.check('lifecycle', 'bind', '--report', canonical)
+        spec = self.repo / 'openspec/spec.md'
+        spec.write_text(spec.read_text() + '\nStatus: done\n')
+        before = self.work()
+        inspected = self.check('lifecycle', 'executions')
+        self.assertEqual(before, self.work())
+        explanation = inspected['executions'][0]['freshness']
+        self.assertEqual('input_stale', explanation['reason'])
+        self.assertIn('openspec/spec.md', explanation['changed_paths'])
+        self.assertFalse(explanation['refresh_code_review'])
+        self.assertFalse(explanation['refresh_project_baseline'])
+        self.check('sdd', 'spec', 'bind', '--spec', 'openspec/spec.md', '--criteria-section', 'Acceptance', '--replace')
+        rc, blocked = self.cli('lifecycle', 'bind', '--report', canonical)
+        self.assertEqual(2, rc, blocked)
+        self.assertIn('freshness', blocked, blocked)
+        self.assertEqual('input_stale', blocked['freshness']['reason'])
+        self.assertIn('openspec/spec.md', blocked['freshness']['changed_paths'])
+        self.assertIn(command, blocked['next_commands'][-1]['argv'])
+        second = self.check('lifecycle', 'execute', '--command', command,
+                            '--report', 'openspec/source-refresh.log')
+        bind_argv = second['next_commands'][0]['argv']
+        self.assertIn(second['execution']['canonical_report'], bind_argv)
+        self.check('lifecycle', 'bind', '--report', second['execution']['canonical_report'])
+        self.assertEqual(first, self.work()['sdd']['completion_executions'][0])

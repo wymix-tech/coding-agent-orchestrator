@@ -16,7 +16,7 @@ class SnapshotTests(RepairCase):
         file.write_text("x = 1\n", encoding="utf-8")
         excluded = {"acceptance-tests/test_acceptance.py"}
         initial = cao.code_snapshot(self.repo, excluded)
-        self.assertTrue(initial.startswith("v4:"))
+        self.assertTrue(initial.startswith("v5:"))
         file.write_text("x = 2\n", encoding="utf-8")
         changed = cao.code_snapshot(self.repo, excluded)
         self.assertNotEqual(changed, initial)

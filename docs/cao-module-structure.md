@@ -100,3 +100,24 @@ and rollback. `lifecycle_guard.py` protects persisted authority, interrupted wri
 and recovery with quarantine. Legacy executor logic stays in `sdd_acceptance_*`;
 new Work never requires that executor. CLI, host and dashboard consume the shared
 lifecycle policy.
+
+`native_review_navigation.py` separates the initial native Implement action from
+closing review obligations. It changes navigation only while no review ticket
+exists and native state still permits implementation; verification stays strict.
+
+`review_packages.py` generates policy-derived input instructions and launch
+preflight. `review_observation.py` records immutable output events and temporal
+qualification; `review_resume.py` selects and recovers those sources.
+`review_resolution.py` creates route-ready repair reports, while
+`review_report_validation.py` provides read-only checks through the same domain
+submit/resolve validators. `review_diagnostics.py` owns shared field diagnostics.
+`native_execution.py` captures immutable per-run reports and request selectors;
+`native_host_execution.py` shares monotonic execution ordering with the CLI.
+
+`review_report_registry.py` owns editable report identity, exact output paths and
+explicit legacy adoption. Snapshot consumers use the same registry independently
+of current report contents. `review_guidance.py` formats resolved argv/purpose
+steps without granting evidence authority. `native_execution.explain_receipt`
+is the common read-only receipt admission explanation; `receipt_matches` keeps
+its boolean compatibility API. Completion, repair and agent views consume that
+explanation rather than implementing separate freshness rules.

@@ -131,11 +131,18 @@ def host_event(args: argparse.Namespace) -> int:
         bound_work = (known_session or parent_session or {}).get('work_item_id')
         if bound_work:
             work = load_work(repo, bound_work)
+    review_launch = False
     if event == 'pre_tool' and work:
-        from scripts.review_packages import launch_guard
-        launch_error = launch_guard(repo, work, raw)
+        from scripts.review_packages import launch_guard, review_launch_request
+        launch_error = launch_guard(repo, work, raw, session=known_session, reserve=False)
         if launch_error:
             print(json.dumps(native_hook_output(args.host, event, {'decision': 'deny', 'reason': launch_error}), ensure_ascii=False))
+            return 0
+        review_launch = review_launch_request(repo, raw)
+        if review_launch and not known_session:
+            print(json.dumps(native_hook_output(args.host, event, {'decision': 'deny', 'reason':
+                'NATIVE_REVIEW_COORDINATOR_UNOBSERVED: initialize the host session through its CAO '
+                'session_start/prompt_submit adapter before launching reviewers; a launch needs an observed coordinator.'}), ensure_ascii=False))
             return 0
     if event == 'pre_tool' and known_session and work:
         from scripts.review_packages import guard as review_context_guard
@@ -146,11 +153,19 @@ def host_event(args: argparse.Namespace) -> int:
         if context_error:
             print(json.dumps(native_hook_output(args.host, event, {'decision': 'deny', 'reason': context_error}), ensure_ascii=False))
             return 0
-    if event == 'pre_tool' and inspection_tool(repo, raw):
+    if event == 'pre_tool' and (inspection_tool(repo, raw) or review_launch):
         # Evidence calculation can fail on a broken output declaration. Reads,
         # parent communication and CAO's own guarded commands must still reach
         # their tools; none of these can grant completion or source-write rights.
         result = {'decision': 'allow'}
+        if review_launch:
+            # A frozen registered reviewer task is a control action, even if
+            # its plugin calls the prompt field "content". Reserve only after
+            # context checks and the final decision to allow this invocation.
+            launch_error = launch_guard(repo, work, raw, session=known_session)
+            if launch_error:
+                print(json.dumps(native_hook_output(args.host, event, {'decision': 'deny', 'reason': launch_error}), ensure_ascii=False))
+                return 0
         diagnostic = observe_runtime(repo, work, raw, args.host, candidate_id, event, result)
         if diagnostic:
             result['diagnostic'] = diagnostic
@@ -187,6 +202,15 @@ def host_event(args: argparse.Namespace) -> int:
         if route:
             work = load_work(repo, route["bound_work_id"]) if route["bound_work_id"] != "_unassigned" else None
     def respond(result: dict[str, Any]) -> int:
+        if event == 'pre_tool' and result.get('decision') == 'deny':
+            analysis = tool_effect(raw, repo)
+            if analysis['effect'] == 'unknown':
+                result['reason'] = (result.get('reason', '') +
+                    ' SHELL_EFFECT_UNKNOWN: CAO cannot prove this shell command is read-only; '
+                    'this does not establish that a product patch was attempted. '
+                    'For file inspection use the direct read tool; for review evidence use '
+                    '`cao sdd review diagnose --layer <layer>`. Resolve the reported gate before '
+                    'running commands with unknown effects.')
         observed_work = work
         if kind == "subagent":
             parent_ref = parent_native or (known_session or {}).get("parent_session_id")
@@ -234,6 +258,10 @@ def host_event(args: argparse.Namespace) -> int:
             save_session(repo, session)
 
     if session:
+        if event == 'prompt_submit' and kind == 'primary':
+            from scripts.cao_sessions import save_session
+            session['review_launch_calls'] = 0
+            save_session(repo, session)
         from scripts.review_observation import observe as observe_review_task
         observe_review_task(repo, work, session, raw, event)
 

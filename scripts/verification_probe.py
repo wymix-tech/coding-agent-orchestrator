@@ -89,6 +89,14 @@ def command(args):
             state = 'blocked'
             result['reason'] = 'VERIFICATION_PROBE_NONEMPTY_TESTS_REQUIRED'
         results.append({**result, 'name': check['name'], 'status': state})
+    java_runtime = None
+    if not work:
+        from scripts.java_runtime import observe as observe_java_runtime
+        java_runtime = observe_java_runtime(repo, load_context(repo), scopes)
+        if java_runtime and (java_runtime['status'] in {'mismatch', 'conflict'}
+                             or java_runtime['status'] == 'unavailable' and java_runtime.get('expected_major')):
+            results.append({'name': 'java-runtime', 'status': 'blocked',
+                            'reason': 'PROJECT_JAVA_RUNTIME_MISMATCH: ' + str(java_runtime)})
     with repo_transaction(repo):
         try:
             after = probe_inputs(repo, scoped_config(repo, config(repo), scopes), scopes) if not work else {'code': code_snapshot(repo), 'verification': verification_snapshot(config(repo), repo)}
@@ -98,15 +106,18 @@ def command(args):
         status = ('stale' if after != before else 'error' if any(x['status'] == 'error' for x in results)
                   else 'failed' if any(x['status'] == 'failed' for x in results)
                   else 'blocked' if any(x['status'] == 'blocked' for x in results) else 'passed')
-        record.update(status=status, results=results)
+        record.update(status=status, results=results, java_runtime=java_runtime)
         atomic_json(path, record)
         if not work:
             for scope in scopes:
                 atomic_json(project_result_path(repo, scope), {'status': status, 'run_id': run_id,
-                    'standard': project_standard(repo, scope) if after is not None else None,
+                    'standard': project_standard(repo, scope) if after is not None else None, 'java_runtime': java_runtime,
                     'certification': certifications[scope], 'at': now(), 'results': results})
-    print(json.dumps({'ok': status == 'passed', **record,
-          'next': 'Review the actual preparation results; accept the applicable baseline, then continue the native workflow. This probe does not qualify final acceptance.'}, ensure_ascii=False, indent=2))
+    next_step = ('Resolve the Java runtime mismatch/unavailable runtime shown above by selecting the accepted JDK or configuring an explicit build toolchain; CAO never switches it automatically.'
+                 if java_runtime and (java_runtime['status'] in {'mismatch', 'conflict'}
+                                      or java_runtime['status'] == 'unavailable' and java_runtime.get('expected_major')) else
+                 'Review the actual preparation results; accept the applicable baseline, then continue the native workflow. This probe does not qualify final acceptance.')
+    print(json.dumps({'ok': status == 'passed', **record, 'next': next_step}, ensure_ascii=False, indent=2))
     return {'passed': 0, 'failed': 1, 'blocked': 2, 'stale': 2, 'error': 3}[status]
 
 
@@ -164,8 +175,14 @@ def project_state(repo, scopes=None, work=None):
                            and (diagnosed or (all(row.get('status') in {'passed', 'failed'} for row in record.get('results', []))
                                               and all(assertion_failure(row) for row in failed))))
         if not product_failure and (record.get('status') != 'passed' or record.get('standard') != standard):
-            return {'ready': False, 'reason': 'PROJECT_VERIFICATION_CHECK_REQUIRED',
-                    'next': 'Review existing checks against accepted project technology and project-wide quality standards, then run `cao verification check --project --scope ' + scope + '`; inspect failures and repair project-wide checks before creating or resuming Work. Keep the pending Work unchanged; do not derive baseline scripts from its requirement.' + (' Existing standard certification is valid: inspect this failure, then record its diagnosis with `cao lifecycle repair --kind product|environment|baseline|unknown --reason <diagnosis>`. A product diagnosis permits repair in the current Work but never certifies final completion.' if work and certified.get('standard') == standard else ''),
+            runtime = record.get('java_runtime') or {}
+            java_blocked = (runtime.get('status') in {'mismatch', 'conflict'}
+                            or runtime.get('status') == 'unavailable' and runtime.get('expected_major'))
+            reason = 'PROJECT_JAVA_RUNTIME_MISMATCH' if java_blocked else 'PROJECT_VERIFICATION_CHECK_REQUIRED'
+            next_step = (runtime.get('next') or 'Resolve the accepted Java runtime mismatch.') if java_blocked else (
+                'Review existing checks against accepted project technology and project-wide quality standards, then run `cao verification check --project --scope ' + scope + '`; inspect failures and repair project-wide checks before creating or resuming Work. Keep the pending Work unchanged; do not derive baseline scripts from its requirement.' + (' Existing standard certification is valid: inspect this failure, then record its diagnosis with `cao lifecycle repair --kind product|environment|baseline|unknown --reason <diagnosis>`. A product diagnosis permits repair in the current Work but never certifies final completion.' if work and certified.get('standard') == standard else ''))
+            return {'ready': False, 'reason': reason, 'java_runtime': runtime or None,
+                    'next': next_step,
                     'scope': scope, 'last_status': record.get('status'),
                     'repair_command': 'cao lifecycle repair --kind product|environment|baseline|unknown --reason <diagnosis>' if work and certified.get('standard') == standard else None}
     return {'ready': True}
