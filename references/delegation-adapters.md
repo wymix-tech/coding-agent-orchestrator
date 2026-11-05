@@ -122,3 +122,13 @@ not by a plugin run ID or agent name. A plugin may return a new transport run ID
 when resuming, but must preserve provable session identity. Resume tasks must name
 the exact missing inputs and require rechecking and returning complete findings.
 Do not restart a reviewer merely because a confirmation message followed findings.
+
+## Frozen prompt transport
+
+Use `delegation launch` to obtain the exact registered plugin request. A plugin
+schema declaring a text `task` field does not imply support for `prompt_file` or
+`task_file`; CAO must not invent those parameters or introduce another executor.
+On a frozen prompt mismatch, the gate reports the prompt file, normalized
+expected/actual digests and first differing line without echoing prompt content.
+Recover the exact payload, preserving dates, paths and instructions. A rejected
+payload consumes no launch reservation; a bound/reserved ticket is not relaunched.

@@ -153,7 +153,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--repo", default="."); sp.add_argument("--work"); sp.set_defaults(fn=cmd_sdd_sync)
     review = sdd_sub.add_parser("review", help="Record independent native reviews and pre-patch dispatch classification")
     review_sub = review.add_subparsers(dest="review_action", required=True)
-    for name in ("begin", "attach", "submit", "classify", "resolve", "findings", "prepare", "import", "status", "check", "draft", "classify-batch", "loopback", "diagnose", "recover", "resume", "resolution-draft", "report-check", "report-prepare", "migrate"):
+    for name in ("begin", "attach", "submit", "classify", "resolve", "findings", "prepare", "import", "status", "check", "draft", "classify-batch", "loopback", "diagnose", "recover", "resume", "resolution-draft", "report-check", "report-prepare", "report-update", "amend", "migrate"):
         sp = review_sub.add_parser(name)
         sp.add_argument("--repo", default="."); sp.add_argument("--work")
         if name not in {'findings', 'prepare', 'status', 'classify-batch', 'loopback', 'resume', 'migrate'}:
@@ -180,6 +180,11 @@ def build_parser() -> argparse.ArgumentParser:
             mode.add_argument('--check', action='store_true')
             mode.add_argument('--apply', action='store_true')
             mode.add_argument('--rollback', help='Restore an unchanged upgrade checkpoint by migration ID')
+        elif name in {'report-update', 'amend'}:
+            sp.add_argument('--report', required=True)
+            patch_input = sp.add_mutually_exclusive_group(required=True)
+            patch_input.add_argument('--patch-file', help='Semantic JSON patch with expected report SHA-256')
+            patch_input.add_argument('--patch-json', help='Inline semantic JSON patch; no authoring file needed')
         elif name == 'report-check':
             sp.add_argument('--report', required=True, help='Check a repair report without changing lifecycle state')
         elif name == 'report-prepare':
@@ -392,8 +397,8 @@ def main(argv: list[str] | None = None) -> int:
         from io import StringIO
         arguments = list(sys.argv[1:] if argv is None else argv)
         import os
-        compact = '--compact-json' in arguments
-        agent_output = ('--agent-json' in arguments or os.environ.get('CAO_OUTPUT_MODE') == 'agent') and '--full-json' not in arguments
+        compact = '--compact-json' in arguments and '--full-json' not in arguments
+        agent_output = ('--agent-json' in arguments or (not compact and os.environ.get('CAO_OUTPUT_MODE') == 'agent')) and '--full-json' not in arguments
         from scripts.cli_output import strip_output_flags
         arguments = strip_output_flags(arguments)
         args = build_parser().parse_args(arguments)

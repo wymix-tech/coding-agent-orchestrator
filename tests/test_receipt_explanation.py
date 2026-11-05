@@ -30,6 +30,8 @@ class ReceiptExplanation(unittest.TestCase):
                      'sdd': {'provider': 'openspec', 'completion_executions': [self.row]}}
         self.addCleanup(patch.stopall)
         patch('scripts.lifecycle_contract.inputs', side_effect=lambda *a, **k: self.inputs).start()
+        # These receipt-only fixtures represent an otherwise completed workflow.
+        patch('scripts.lifecycle_contract.prerequisites', return_value={'ready': True}).start()
         patch('scripts.native_execution.material_inputs', side_effect=lambda *a, **k: self.domains).start()
         patch('scripts.native_execution.validate_command').start()
         patch('scripts.review_guidance.launcher_argv', return_value=['cao']).start()

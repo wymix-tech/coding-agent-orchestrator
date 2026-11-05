@@ -151,7 +151,7 @@ def draft(repo, work, layer, *, refresh=False, output=None):
               'reviewer': deepcopy(run.get('reviewer') or (run.get('execution_binding') or {}).get('reviewer')),
               'findings_file': source,
               'findings': [{**deepcopy(f), **({'resolved': True} if f['disposition'] == 'patch' else {})} for f in run['findings']],
-              'run_id': run['id'], 'code_snapshot': current['code_snapshot'], 'resolved_ids': [f['id'] for f in findings],
+              'run_id': run['id'], 'judgment_revision': run.get('judgment_revision', 1), 'code_snapshot': current['code_snapshot'], 'resolved_ids': [f['id'] for f in findings],
               'resolutions': [{'id': f['id'], 'content_sha256': f.get('content_sha256'), 'explanation': '', 'changes': [], 'verification': []} for f in findings]}
     status = 'created'
     if path.exists() or seed:
@@ -159,6 +159,23 @@ def draft(repo, work, layer, *, refresh=False, output=None):
         # Upgrade old partial drafts without replacing user-authored repair work.
         report.update(existing)
         status = 'existing'
+        revision = run.get('judgment_revision', 1)
+        if refresh and existing.get('judgment_revision', 1) != revision:
+            # Only an audited amendment authorizes replacing frozen judgments.
+            # Invalidate only amendments newer than this particular draft.
+            affected = {finding_id for audit in run.get('judgment_history', [])
+                        if audit['revision'] > existing.get('judgment_revision', 1)
+                        for finding_id in audit['affected_findings']}
+            report['findings'] = [{**deepcopy(row),
+                **({'resolved': True} if row['disposition'] == 'patch' else {})}
+                for row in run['findings']]
+            report['resolutions'] = [row for row in report.get('resolutions', []) if row.get('id') not in affected]
+            report['resolutions'].extend({'id': row['id'], 'content_sha256': row.get('content_sha256'),
+                'explanation': '', 'changes': [], 'verification': []}
+                for row in run['findings'] if row['id'] in affected and row['disposition'] == 'patch')
+            report['resolved_ids'] = [row['id'] for row in report['findings'] if row.get('resolved') is True]
+            report['judgment_revision'] = revision
+            report['intent_conflicts'] = deepcopy(run.get('intent_conflicts', []))
         if refresh and report.get('code_snapshot') != current['code_snapshot']:
             report.setdefault('previous_verification', []).append({'code_snapshot': report.get('code_snapshot'),
                 'resolutions': deepcopy(report.get('resolutions', []))})
@@ -193,7 +210,9 @@ def draft(repo, work, layer, *, refresh=False, output=None):
             'Examples do not constitute performed verification. Preserve frozen findings and fill resolutions instead; '
             'never copy identities or hashes from another Work.'}
     atomic_json(path, report)
-    return {'ok': True, 'submit_command': command, 'report': relative, 'status': status, 'review_code_snapshot': current['code_snapshot'], 'draft_code_snapshot': report.get('code_snapshot'), 'snapshot_fresh': report.get('code_snapshot') == current['code_snapshot'], 'verification_example': verification_example(current['code_snapshot']), 'verification_examples': examples, 'next': 'Read repair_guidance in the generated report. Fill actual changed-file hashes/reasons and native verification assertions/results/evidence; refresh code_snapshot after final edits. A draft does not resolve findings.'}
+    return {'ok': True, 'submit_command': command, 'report': relative,
+            'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'judgment_revision': run.get('judgment_revision', 1),
+            'status': status, 'review_code_snapshot': current['code_snapshot'], 'draft_code_snapshot': report.get('code_snapshot'), 'snapshot_fresh': report.get('code_snapshot') == current['code_snapshot'], 'verification_example': verification_example(current['code_snapshot']), 'verification_examples': examples, 'next': 'Use report-update with semantic repairs and an explicit execution_id or inspected manual path. CAO fills hashes; refresh the draft after final edits. A draft does not resolve findings.'}
 
 
 def verification_examples(snapshot, changes, execution_refs):

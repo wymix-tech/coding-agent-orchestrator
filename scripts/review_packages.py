@@ -182,6 +182,21 @@ def prompt_matches(repo, run, prompt):
     return value is None or repo_file(repo, value['prompt']).read_text().strip() == prompt.strip().removeprefix('Task: ')
 
 
+def prompt_mismatch(repo, run, prompt):
+    """Locate copy errors without exposing prompt content or weakening admission."""
+    from itertools import zip_longest
+    value = policy(repo, run)
+    expected = repo_file(repo, value['prompt']).read_text().strip()
+    actual = prompt.strip().removeprefix('Task: ')
+    line = next((index for index, (left, right) in enumerate(
+        zip_longest(expected.splitlines(), actual.splitlines()), 1) if left != right), None)
+    return ('NATIVE_REVIEW_PROMPT_PACKAGE_REQUIRED: use the exact frozen payload from cao delegation launch; '
+            'do not rewrite dates, paths or instructions. prompt_file=' + value['prompt'] +
+            ' first_difference_line=' + str(line) +
+            ' expected_sha256=' + hashlib.sha256(expected.encode()).hexdigest() +
+            ' actual_sha256=' + hashlib.sha256(actual.encode()).hexdigest())
+
+
 def targets(raw):
     from scripts.cao_tool_policy import _collect_path_strings, _event_key, SHELL_TOOLS
     tool = _event_key(raw, 'tool_name', 'toolName', 'tool', 'name').lower()
@@ -414,7 +429,7 @@ def launch_guard(repo, work, raw, *, session=None, reserve=True):
         except ValueError as exc:
             return str(exc)
         if not matches:
-            return 'NATIVE_REVIEW_PROMPT_PACKAGE_REQUIRED: use prompt_file verbatim'
+            return prompt_mismatch(repo, run, prompt)
         if run.get('status') != 'running':
             return 'NATIVE_REVIEW_STALE: reviewer launch requires a running ticket'
         if 'inputs' in run:

@@ -379,12 +379,19 @@ def host_event(args: argparse.Namespace) -> int:
             else:
                 from scripts.project_verification import project_prerequisite
                 project = project_prerequisite(repo, work)
-                if project and not (project['reason'] in {'VERIFICATION_BASELINE_REQUIRED', 'PROJECT_VERIFICATION_CHECK_REQUIRED'} and verification_scaffold_write(repo, raw)):
+                scaffold = verification_scaffold_write(repo, raw)
+                setup_gate = bool(project and project['reason'] in {
+                    'VERIFICATION_BASELINE_REQUIRED', 'PROJECT_VERIFICATION_CHECK_REQUIRED'})
+                if project and not (setup_gate and scaffold):
                     return respond({"decision": "deny", "reason": project["reason"] + ": " + project["instruction"]})
                 baseline = verification_baseline_state(repo, work)
-                if not baseline["ready"] and not verification_scaffold_write(repo, raw):
+                if not baseline["ready"] and not scaffold:
                     return respond({"decision": "deny", "reason": baseline["reason"] + ": " + baseline["next"]})
-                if not verification_scaffold_write(repo, raw):
+                # Initial native setup may need tests before route assessment. Once
+                # review starts, tests share normal implementation rights.
+                reviews = (work.get('sdd') or {}).get('native_reviews') or {}
+                review_started = any(layer != '_contract' for layer in reviews)
+                if not (scaffold and not review_started):
                     preflight = implementation_preflight(repo, work)
                     if not preflight["ready"]:
                         dependency = dependency_setup_advice(repo, raw)
@@ -401,8 +408,9 @@ def host_event(args: argparse.Namespace) -> int:
                 loopback_scope = loopback_write_state(repo, work, raw)
                 if not loopback_scope['ready']:
                     return respond({'decision': 'deny', 'reason': loopback_scope['reason'] + ': ' + loopback_scope['next']})
+                # Tests and manifests share product review integrity/classification gates.
                 review_patches = dispatch_patch_state(repo, work, code_snapshot)
-                if not review_patches["ready"] and not verification_scaffold_write(repo, raw):
+                if not review_patches["ready"]:
                     return respond({"decision": "deny", "reason": review_patches["reason"] + ": classify every active native layer before patching; use `cao sdd review diagnose --layer <layer>` for read-only evidence diagnostics, or `review recover` with the exact original message. Follow native loopback for intent/spec gaps."})
                 path_state = path_assessment_state(repo, work)
                 if not path_state["ready"]:

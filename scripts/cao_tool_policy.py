@@ -370,6 +370,11 @@ def verification_capability_state(repo: Path, work: dict) -> dict:
 
 
 def verification_scaffold_write(repo: Path, raw: dict) -> bool:
+    """Recognize bounded verification setup writes, never grant review rights.
+
+    Callers may use this exception only for baseline/setup gates. Every target
+    must be known and stay inside the existing scaffold allowlist.
+    """
     analysis = tool_effect(raw, repo)
     targets = [] if analysis["diagnostics"] else analysis["targets"]
     if _event_key(raw, "tool_name", "toolname", "tool", "name").lower() in SHELL_TOOLS:

@@ -104,6 +104,9 @@ lifecycle policy.
 `native_review_navigation.py` separates the initial native Implement action from
 closing review obligations. It changes navigation only while no review ticket
 exists and native state still permits implementation; verification stays strict.
+`review_progress.py` projects evidence into shared read-only phases for status,
+diagnostics and closing obligations. It does not call submission validation or
+execution guidance; this prevents receipt/navigation recursion.
 
 `review_packages.py` generates policy-derived input instructions and launch
 preflight. `review_observation.py` records immutable output events and temporal
@@ -121,3 +124,8 @@ steps without granting evidence authority. `native_execution.explain_receipt`
 is the common read-only receipt admission explanation; `receipt_matches` keeps
 its boolean compatibility API. Completion, repair and agent views consume that
 explanation rather than implementing separate freshness rules.
+
+`review_report_editing.py` applies optimistic, atomic semantic report patches and
+derives mechanical evidence references. `review_amendment.py` validates explicit
+judgment revisions while retaining immutable triage and reviewer identity.
+`cli_output.py` bounds agent presentation independently of stored evidence.

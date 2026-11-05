@@ -121,7 +121,8 @@ class RoundIntegrity(RepairCase):
         self.assertEqual('NATIVE_REVIEW_RESTART_REQUIRED',out['error'])
         state=review_state(self.repo,self.read_work(self.wid),cao.code_snapshot)
         self.assertEqual('stale',state['state'])
-        self.assertIn('restart',state['next'])
+        self.assertEqual('recovery_required', state['review_phase'])
+        self.assertIn('Restore the exact frozen evidence', state['next'])
 
     def test_oneshot_low_reject_classifies_and_submits(self):
         report=self.running();data=json.loads(report.read_text());data['findings'][0]['verdict']='low';report.write_text(json.dumps(data))
@@ -205,7 +206,8 @@ class RoundIntegrity(RepairCase):
             rc, out = self.run_cli('sdd', 'review', 'status')
             self.assertEqual(0, rc, out)
             self.assertEqual('stale', out['state']['state'])
-            self.assertIn('restart', out['state']['next'])
+            self.assertIn('Restore the exact frozen evidence', out['state']['next'])
+            self.assertFalse(any('--restart' in command['argv'] for command in out.get('next_commands', [])))
             self.assertFalse(dispatch_patch_state(self.repo, self.read_work(self.wid), cao.code_snapshot)['ready'])
             path.write_bytes(original)
         rc, drafted = self.run_cli('sdd', 'review', 'resolution-draft', '--layer', 'blind-hunter')
@@ -217,7 +219,8 @@ class RoundIntegrity(RepairCase):
         final.write_bytes(original + b'\n')
         rc, out = self.run_cli('sdd', 'review', 'status')
         self.assertEqual('stale', out['state']['state'])
-        self.assertIn('restart', out['state']['next'])
+        self.assertIn('resolution-draft', out['state']['next'])
+        self.assertIn('--refresh', out['state']['next'])
         final.write_bytes(original)
         self.assertTrue(review_state(self.repo, self.read_work(self.wid), cao.code_snapshot)['ready'])
 
