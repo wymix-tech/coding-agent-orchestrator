@@ -34,13 +34,53 @@ def next_observation_sequence(work):
                 if type(row.get('observation_sequence')) is int and row['observation_sequence'] > 0), default=0) + 1
 
 
-def execution_guidance(repo, work, row, *, fresh=False):
+def binding_readiness(repo, work):
+    """Read process prerequisites only; never evaluate receipt guidance here."""
+    from scripts.lifecycle_contract import prerequisites
+    try:
+        return prerequisites(repo, work)
+    except (ValueError, OSError, RuntimeError, KeyError) as exc:
+        return {'ready': False, 'reason': str(exc), 'obligations': []}
+
+
+def execution_navigation(repo, work, row, *, fresh=False):
+    """Separate observed execution facts from phase-dependent use of its proof."""
+    ready = binding_readiness(repo, work) if fresh else {'ready': False}
+    review = next((item for item in ready.get('obligations', [])
+                   if item.get('obligation') == 'native_review'), {})
+    phase = review.get('review_phase', 'not_applicable' if review.get('ready') else 'unknown')
+    bind_ready = bool(fresh and ready.get('ready') and row.get('reports'))
+    usage = (['review_resolution'] if fresh and phase == 'repair_pending' else [])
+    if bind_ready:
+        usage.append('native_completion')
+    return {'execution_status': row.get('status'), 'review_phase': phase,
+            'evidence_usage': usage, 'completion_bind_ready': bind_ready,
+            'preserve_review': review.get('preserve_review', False),
+            'next_commands': execution_guidance(repo, work, row, fresh=fresh, readiness=ready)}
+
+
+def execution_guidance(repo, work, row, *, fresh=False, readiness=None):
     """Only suggest a replay admitted by the same command policy as execute."""
     commands = []
     from scripts.review_guidance import launcher_argv
     prefix = launcher_argv() + ['lifecycle']
     identity = ['--work', work['id']] if work.get('id') else []
     if fresh:
+        # A successful check may belong to the repair phase. Use the same
+        # read-only prerequisites as bind, without evaluating receipt guidance
+        # again through completion evidence (which would recurse).
+        ready = binding_readiness(repo, work) if readiness is None else readiness
+        if not ready.get('ready'):
+            from scripts.review_guidance import progress_commands, anchor_commands
+            blockers = ready.get('blockers', [])
+            if blockers and blockers[0].get('obligation') == 'native_review':
+                progress = blockers[0].get('review_progress')
+                if progress:
+                    commands = progress_commands(work, progress)
+                    if commands:
+                        return anchor_commands(work, commands)
+            return [{'argv': launcher_argv() + ['next', *identity],
+                     'purpose': 'Continue the current workflow phase. Preserve this execution for repair evidence; completion binding prerequisites are not satisfied.'}]
         canonical = row.get('canonical_report')
         refs = [ref for ref in row.get('reports', []) if not canonical or ref['path'] == canonical]
         refs = refs[:20]
@@ -172,7 +212,8 @@ def explain_receipt(repo, work, reports, *, binding=None):
             diagnostics['changed_inputs'] = list(changed_inputs)
         canonical = row.get('canonical_report')
         refs = [dict(ref) for ref in row.get('reports', []) if not canonical or ref['path'] == canonical]
-        next_commands = execution_guidance(repo, work, row, fresh=reason == 'current')
+        navigation = execution_navigation(repo, work, row, fresh=reason == 'current')
+        next_commands = navigation['next_commands']
         if reason == 'unobserved' and not next_commands:
             # Unrelated reports have no trusted execution identity. Existing
             # admitted checks remain useful candidates for a fresh capture.
@@ -188,7 +229,7 @@ def explain_receipt(repo, work, reports, *, binding=None):
         return {'fresh': reason == 'current', 'reason': reason, 'error': codes[reason],
                 'run_id': row.get('run_id'), 'command': row.get('command'),
                 'canonical_reports': refs[:20], 'diagnostics': diagnostics, **diagnostics,
-                'next_commands': next_commands}
+                **navigation, 'next_commands': next_commands}
 
     if not rows:
         return result('unobserved')
@@ -429,7 +470,7 @@ def command(args):
             queue_event(work, {'event': 'sdd.completion.executed', 'work_item_id': wid, 'run_id': run_id, 'status': row['status']})
             save_work(repo, work)
     print(json.dumps({'ok': row['status'] == 'passed', 'execution': row,
-                      'next_commands': execution_guidance(repo, work, row, fresh=row['status'] == 'passed'),
+                      **execution_navigation(repo, work, row, fresh=row['status'] == 'passed'),
                       'next': 'Use execution.canonical_report for immutable result bytes. The requested --report path is a selector for bind/report-draft; an existing file is preserved.'}))
     return 0 if row['status'] == 'passed' else 2
 

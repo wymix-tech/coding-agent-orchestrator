@@ -40,7 +40,13 @@ class LifecycleContinuity(unittest.TestCase):
         target = case.repo / draft['report']
         resolution = json.loads(target.read_text())
         command = verification_scripts(config(case.repo))[0]['command']
-        execution = cli('lifecycle', 'execute', '--command', command, '--report', '_bmad-output/test.log')['execution']
+        captured = cli('lifecycle', 'execute', '--command', command, '--report', '_bmad-output/test.log')
+        self.assertFalse(any('bind' in row['argv'] for row in captured['next_commands']))
+        execution = captured['execution']
+        rejected, pending = case.run_cli('lifecycle', 'bind', '--report', execution['canonical_report'])
+        self.assertEqual(2, rejected)
+        self.assertEqual('repair_pending', pending['next_action']['blocker']['review_phase'])
+        self.assertTrue(pending['next_commands'])
         from scripts.cao_runtime import sha256_file
         resolution['resolutions'][0].update(explanation='Corrected fixture value', changes=[{
             'path': 'product.py', 'sha256': sha256_file(case.repo / 'product.py'), 'reason': 'Set corrected value'}], verification=[{

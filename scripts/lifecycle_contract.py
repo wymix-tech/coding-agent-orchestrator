@@ -236,8 +236,14 @@ def next_action(repo, work, *, native=None, evidence=None, current_inputs=None):
         implementation = initial_implementation_action(repo, work, blocker)
         if implementation:
             return implementation
-        return {'type': 'agent', 'stage': 'verification_setup' if blocker.get('obligation') == 'baseline' else 'execution', 'reason': blocker.get('reason'),
-                'blocker': blocker, 'instruction': blocker.get('next') or 'Run `cao conformance check` and resolve the reported native obligation before binding completion evidence.'}
+        result = {'type': 'agent', 'stage': 'verification_setup' if blocker.get('obligation') == 'baseline' else 'execution',
+                  'reason': blocker.get('progress_reason') or blocker.get('reason'),
+                  'blocker': blocker, 'instruction': blocker.get('next') or 'Run `cao conformance check` and resolve the reported native obligation before binding completion evidence.'}
+        if blocker.get('review_progress'):
+            from scripts.review_guidance import progress_commands, anchor_commands
+            result.update(review_phase=blocker['review_phase'], preserve_review=blocker.get('preserve_review', False),
+                          next_commands=anchor_commands(work, progress_commands(work, blocker['review_progress'])))
+        return result
     evidence = evidence_state(repo, work) if evidence is None else evidence
     if not evidence['ready']:
         recovery = (evidence.get('freshness') or {}).get('reason')
@@ -295,7 +301,13 @@ def binding_command(args):
             return 0
         ready = prerequisites(repo, work)
         if not ready['ready']:
-            print(json.dumps({'ok': False, 'error': 'NATIVE_COMPLETION_REQUIRED', **ready}, ensure_ascii=False))
+            from scripts.review_guidance import launcher_argv
+            navigation = next_action(repo, work, native=ready)
+            print(json.dumps({'ok': False, 'error': 'NATIVE_COMPLETION_REQUIRED', **ready,
+                              'next_action': navigation, 'next': navigation['instruction'],
+                              'next_commands': navigation.get('next_commands') or [{
+                                  'argv': launcher_argv() + ['next', '--work', work['id']],
+                                  'purpose': 'Continue the existing workflow phase; binding does not require restarting valid review.'}]}, ensure_ascii=False))
             return 2
         if getattr(args, 'evidence', None):
             from scripts.evidence_archive import select

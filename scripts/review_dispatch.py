@@ -99,7 +99,23 @@ def begin_review(repo, work, args, identity):
     if args.restart and target:
         from scripts.review_observation import diagnose
         observed = diagnose(repo, work, args.layer)
-        if (target.get('inputs') == review_inputs(repo, work, code_snapshot)
+        current_inputs = review_inputs(repo, work, code_snapshot)
+        repair_continuation = (target.get('status') == 'classified'
+            and all(target.get('inputs', {}).get(key) == value
+                    for key, value in current_inputs.items() if key != 'code_snapshot'))
+        if (repair_continuation and not str(getattr(args, 'restart_reason', '') or '').strip()
+                and not any(record.get('loopback_required') or record.get('intent_conflicts')
+                            for key, record in records.items() if key != '_contract')):
+            from scripts.review_diagnostics import ReviewValidationError
+            error = ReviewValidationError('NATIVE_REVIEW_EVIDENCE_RECOVERY_REQUIRED', [{
+                'code': 'NATIVE_REVIEW_CLASSIFIED_CONTINUATION_REQUIRED', 'field': '$.restart_reason',
+                'expected': 'explicit reason to replace classified evidence',
+                'next': 'Continue repairs and resolution on the current round; independent reassessment requires --restart-reason.'}])
+            from scripts.review_guidance import launcher_argv
+            error.next_commands = [{'argv': launcher_argv() + ['sdd', 'review', 'resolution-draft', '--layer', args.layer],
+                                    'purpose': 'Continue the classified review with its existing reviewer and findings.'}]
+            raise error
+        if (target.get('inputs') == current_inputs
                 and (observed['artifacts'] or observed.get('original_message_sha256'))
                 and not any(record.get('loopback_required') or record.get('intent_conflicts')
                             for key, record in records.items() if key != '_contract')
@@ -424,7 +440,9 @@ def draft_report(repo, work, layer, source=None):
     register(repo, work, layer, str(path), 'triage', source='draft')
     if (path.exists() and json.loads(path.read_text()).get('findings')
             and json.loads(path.read_text()).get('findings_file') == raw.relative_to(repo).as_posix()):
-        return {'ok': True, 'status': 'existing', 'report': path.relative_to(repo).as_posix(), 'next': 'Preserve existing judgments; classify this report when complete.'}
+        return {'ok': True, 'status': 'existing', 'report': path.relative_to(repo).as_posix(),
+                'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                'next': 'Preserve existing judgments; classify this report when complete.'}
     report = {'run_id': run['id'], 'input_sha256': run['input_sha256'], 'reviewer': binding['reviewer'],
               'findings_file': raw.relative_to(repo).as_posix(), 'source_sha256': hashlib.sha256(raw.read_bytes()).hexdigest(), 'intent_conflicts': [],
               'findings': [{'id': item['id'], 'content_sha256': native_digest(item), 'verdict': None, 'disposition': None, 'evidence': ''} for item in findings]}
@@ -432,6 +450,7 @@ def draft_report(repo, work, layer, source=None):
         report['source_event_id'] = selected_output['event_id']
     atomic_json(path, report)
     return {'ok': True, 'report': path.relative_to(repo).as_posix(), 'findings': findings,
+            'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
             'source_sha256': hashlib.sha256(raw.read_bytes()).hexdigest(),
             'next': 'Judge each complete native finding and fill verdict, disposition and evidence; then classify this report. Original findings remain unchanged.'}
 

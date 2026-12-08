@@ -377,7 +377,7 @@ def _cmd_sdd_review_locked(args: argparse.Namespace) -> int:
         if work.get('sdd', {}).get('provider') != 'bmad':
             raise ValueError('NATIVE_REVIEW_NOT_APPLICABLE')
         from scripts.native_obligations import require_review_integrity
-        if args.review_action not in {'begin', 'prepare', 'status', 'diagnose', 'recover', 'resume', 'migrate', 'loopback', 'resolution-draft', 'report-prepare', 'report-check', 'submit', 'resolve'}:
+        if args.review_action not in {'begin', 'prepare', 'status', 'diagnose', 'recover', 'resume', 'migrate', 'loopback', 'resolution-draft', 'report-prepare', 'report-check', 'report-update', 'submit', 'resolve'}:
             require_review_integrity(repo, work)
         records = work.setdefault("sdd", {}).setdefault("native_reviews", {})
         identity = host_session_identity(None)
@@ -430,6 +430,22 @@ def _cmd_sdd_review_locked(args: argparse.Namespace) -> int:
             from scripts.review_guidance import enrich_review_output
             enrich_review_output(work, args.review_action, getattr(args, 'layer', None), output, repo=repo)
             print(json.dumps(output, ensure_ascii=False)); return 0 if output['ok'] else 2
+        elif args.review_action in {'report-update', 'amend'}:
+            from scripts.review_dispatch import coordinator
+            coordinator(repo, identity)
+            patch_input = json.loads(args.patch_json) if args.patch_json is not None else args.patch_file
+            if args.patch_json is not None and not isinstance(patch_input, dict):
+                raise ValueError('NATIVE_REVIEW_REPORT_PATCH_INVALID: patch must be a JSON object')
+            if args.review_action == 'report-update':
+                from scripts.review_report_editing import update
+                output = update(repo, work, args.layer, args.report, patch_input)
+            else:
+                from scripts.review_amendment import amend
+                output = amend(repo, work, args.layer, args.report, patch_input)
+                save_work(repo, work)
+            from scripts.review_guidance import enrich_review_output
+            enrich_review_output(work, args.review_action, args.layer, output, repo=repo)
+            print(json.dumps(output, ensure_ascii=False)); return 0
         elif args.review_action == 'report-prepare':
             from scripts.review_report_registry import prepare
             output = prepare(repo, work, args.layer, args.output, adopt=args.adopt)

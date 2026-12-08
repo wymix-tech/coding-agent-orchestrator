@@ -310,31 +310,25 @@ def review_state(repo, work, code_snapshot):
         implementation = implementation_state(repo, work)
         if not implementation['ready']:
             return implementation
+        from scripts.review_progress import review_progress
+        progress = review_progress(repo, work, snapshot=code_snapshot)
+        shared = {'review_phase': progress['phase'], 'progress_reason': progress['reason'],
+                  'preserve_review': progress['preserve_review'], 'blocking_details': progress['blocking_details'],
+                  'review_progress': progress}
+        if progress['phase'] == 'recovery_required':
+            from scripts.review_guidance import recovery_instruction
+            return {**progress['blocking_details'], **shared, 'ready': False, 'state': 'stale',
+                    'reason': progress['reason'], 'next': recovery_instruction(progress)}
         inputs = review_inputs(repo, work, code_snapshot)
-        records = (work.get('sdd') or {}).get('native_reviews') or {}
-        # Default native oneshot's Blind Hunter is not replaced by tests or a
-        # manually satisfied implementation_review gate.
-        layers = active_layers(repo, work)
-        for layer in layers:
-            run = records.get(layer) or {}
-            if run.get('status') != 'passed' or run.get('inputs') != inputs:
-                break
-        else:
-            run = records.get(layers[-1]) or {}
         next_step = review_next(repo, work, inputs)
-        integrity = review_integrity(repo, work, code_snapshot)
-        if not integrity['ready']:
-            return {**integrity, 'state': 'stale', 'next': next_step}
-        if any((records.get(layer) or {}).get('loopback_required') for layer in layers):
-            return {'ready': False, 'state': 'blocked', 'reason': 'NATIVE_REVIEW_LOOPBACK_REQUIRED', 'next': next_step}
-        if run.get('status') != 'passed':
-            return {'ready': False, 'state': 'pending', 'reason': 'NATIVE_REVIEW_REQUIRED', 'next': next_step}
-        if any(not (records.get(layer) or {}).get('execution_binding') for layer in layers):
-            return {'ready': False, 'state': 'stale', 'reason': 'NATIVE_REVIEW_EXECUTION_UNBOUND', 'next': next_step}
-        if any((records.get(layer) or {}).get('inputs') != inputs for layer in layers) or any(hashlib.sha256(repo_file(repo, path).read_bytes()).hexdigest() != sha
-                                             for layer in layers for path, sha in (records.get(layer) or {}).get('evidence_hashes', {}).items()):
-            return {'ready': False, 'state': 'stale', 'reason': 'NATIVE_REVIEW_STALE', 'next': next_step}
-        return {'ready': True, 'state': 'recorded', 'run_id': run['id'],
+        if progress['phase'] == 'loopback_required':
+            return {**shared, 'ready': False, 'state': 'blocked', 'reason': 'NATIVE_REVIEW_LOOPBACK_REQUIRED', 'next': next_step}
+        if not progress['ready']:
+            return {**shared, 'ready': False, 'state': 'pending', 'reason': 'NATIVE_REVIEW_REQUIRED',
+                    'legacy_reason': 'NATIVE_REVIEW_REQUIRED', 'next': next_step}
+        records = (work.get('sdd') or {}).get('native_reviews') or {}
+        layers = active_layers(repo, work)
+        return {**shared, 'ready': True, 'state': 'recorded', 'run_id': records[layers[-1]]['id'],
                 'note': 'Independent-review evidence is recorded; this is not proof of semantic correctness.'}
     except (OSError, ValueError, KeyError, RuntimeError) as exc:
         return {'ready': False, 'state': 'blocked', 'reason': str(exc), 'next': 'Restore/review the native SPEC and review evidence; rerun the native reviewer.'}

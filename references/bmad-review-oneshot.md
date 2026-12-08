@@ -1,5 +1,10 @@
 # BMAD oneshot review evidence
 
+For generated hashes, semantic `report-update` patches and audited corrections
+after classification, use [report editing and amendments](review-report-editing.md).
+Follow the returned `review_phase` and `next_commands`; a successful repair check
+does not mean completion binding is ready.
+
 For lifecycle contract 2, native tests/review/acceptance remain CAO implementation. Follow [native lifecycle](native-lifecycle.md) for completion evidence, migration and precise recovery; separate functional executor guidance applies only to legacy contract 1.
 
 

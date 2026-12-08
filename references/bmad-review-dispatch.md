@@ -1,5 +1,10 @@
 # BMAD dispatch review evidence
 
+For generated hashes, semantic `report-update` patches and audited corrections
+after classification, use [report editing and amendments](review-report-editing.md).
+Classify every active layer before product/test patches; keep valid tickets while
+repairing and resolving findings.
+
 For lifecycle contract 2, native tests/review/acceptance remain CAO implementation. Follow [native lifecycle](native-lifecycle.md) for completion evidence, migration and precise recovery; separate functional executor guidance applies only to legacy contract 1.
 
 

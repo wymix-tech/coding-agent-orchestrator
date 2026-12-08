@@ -1,6 +1,18 @@
 """Navigate initial native implementation without satisfying review obligations."""
 
 
+def initial_implementation_pending(repo, work):
+    """Read native implementation facts without constructing navigation."""
+    sdd = work.get('sdd') or {}
+    if (work.get('lifecycle_contract') != 2 or sdd.get('provider') != 'bmad'
+            or any(name != '_contract' for name in sdd.get('native_reviews', {}))
+            or sdd.get('native_review_history') or sdd.get('native_loopback')):
+        return False
+    from scripts.cao_native_sync import native_sync_state
+    observed = native_sync_state(repo, work)
+    return observed.get('state') == 'observed' and observed.get('canonical') in {'ready', 'in_progress'}
+
+
 def initial_implementation_action(repo, work, blocker):
     """No ticket means the provider still owns the Implement -> Review transition.
 
@@ -9,15 +21,9 @@ def initial_implementation_action(repo, work, blocker):
     test results, or the existence of a design document.
     """
     sdd = work.get('sdd') or {}
-    if (work.get('lifecycle_contract') != 2 or sdd.get('provider') != 'bmad'
-            or blocker.get('obligation') != 'native_review'
+    if (blocker.get('obligation') != 'native_review'
             or blocker.get('reason') != 'NATIVE_REVIEW_REQUIRED'
-            or any(name != '_contract' for name in sdd.get('native_reviews', {}))
-            or sdd.get('native_review_history') or sdd.get('native_loopback')):
-        return None
-    from scripts.cao_native_sync import native_sync_state
-    observed = native_sync_state(repo, work)
-    if observed.get('state') != 'observed' or observed.get('canonical') not in {'ready', 'in_progress'}:
+            or not initial_implementation_pending(repo, work)):
         return None
     decision = sdd.get('route_decision') or {}
     contracts = decision.get('contracts') or {}

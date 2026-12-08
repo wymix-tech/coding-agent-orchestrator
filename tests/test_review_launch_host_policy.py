@@ -48,6 +48,20 @@ class ReviewLaunchHostPolicy(unittest.TestCase):
         self.assertIn('DUPLICATE', repeated['reason'])
         self.assertEqual(1, self.session()['review_launch_calls'])
 
+    def test_changed_frozen_prompt_names_exact_source_and_difference_without_reserving(self):
+        original = self.prompt
+        self.prompt += '\nchanged instructions\n'
+        result = self.launch()
+        self.assertEqual('deny', result['decision'])
+        self.assertIn('NATIVE_REVIEW_PROMPT_PACKAGE_REQUIRED', result['reason'])
+        self.assertIn('first_difference_line=', result['reason'])
+        self.assertIn('prompt_file=', result['reason'])
+        self.assertIn('expected_sha256=', result['reason'])
+        self.assertEqual(0, self.session().get('review_launch_calls', 0))
+        self.assertFalse(self.session().get('review_launch_reservations'))
+        self.prompt = original
+        self.assertEqual('allow', self.launch()['decision'])
+
     def test_host_context_denial_cannot_spend_or_reserve_an_unissued_launch(self):
         from scripts.cao_sessions import save_session
         session = self.session()
