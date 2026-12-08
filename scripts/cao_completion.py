@@ -180,9 +180,6 @@ def legacy_completion_status(repo: Path, work: dict[str, Any] | None) -> dict[st
         spec_state = light_spec_state(repo, work, provider_output_dirs(provider, repo))
         if not spec_state["ready"]:
             return {"ready": False, "reason": spec_state["reason"], "next": spec_state.get("next"), "light_spec": spec_state}
-    review = native_review_state(repo, work, code_snapshot)
-    if not review["ready"]:
-        return review
     planning = planning_state(repo, work)
     if not planning["ready"]:
         return planning
@@ -332,6 +329,10 @@ def completion_next_instruction(repo: Path, work: dict[str, Any] | None, complet
 
 def lifecycle_status(repo, work, *, pre_verification=False):
     """Collect independent closing obligations without short-circuiting acceptance."""
+    from scripts.orchestration_policy import enabled as provider_owned
+    if work and provider_owned(work):
+        from scripts.lifecycle_contract import provider_owned_prerequisites
+        return provider_owned_prerequisites(repo, work)
     states = []
     def check(name, fn):
         try:
@@ -351,7 +352,6 @@ def lifecycle_status(repo, work, *, pre_verification=False):
     check('native_route', lambda: native_route_state(repo, work))
     check('plan_scope', lambda: provider_verification_plan_state(repo, work))
     check('native_planning', lambda: planning_state(repo, work))
-    check('native_review', lambda: native_review_state(repo, work, code_snapshot))
     profile = (work.get('path_assessment') or {}).get('profile')
     if profile == 'light':
         check('light_spec', lambda: light_spec_state(repo, work, provider_output_dirs(work['sdd']['provider'], repo)))

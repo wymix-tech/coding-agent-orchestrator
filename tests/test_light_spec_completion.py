@@ -39,6 +39,28 @@ class LightSpecTests(RepairCase):
         self.assertIn("spec", out["reason"].lower())
         self.assertIn("sdd spec bind", out["next"])
 
+    def test_negative_and_missing_reviews_do_not_block_done(self):
+        wid = self.start()
+        self.spec()
+        self.assertEqual(self.bind()[0], 0)
+        from scripts.cao_work_store import load_work
+        from scripts.sdd_review_records import append
+        work = load_work(self.repo, wid)
+        batch = append(self.repo, work, {'request_id': 'reviews', 'provider': 'bmad', 'reviews': [
+            {'key': 'pending', 'name': 'Unreturned review', 'scope': 'scope'},
+            {'key': 'negative', 'name': 'Negative review', 'scope': 'scope'}]})
+        append(self.repo, work, {'request_id': 'negative-result', 'status': 'completed',
+            'outcome': 'changes_requested', 'summary': 'SDD owns the disposition'},
+            review=batch['reviews'][1]['id'])
+        rc, out = self.run_cli('verify')
+        self.assertEqual(rc, 0, out)
+        from tests.helpers import complete_acceptance
+        complete_acceptance(self.repo, lambda repo, *args: self.run_cli(*args))
+        rc, out = self.run_cli('done')
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(out['review_records']['blocking'])
+        self.assertEqual({r['status'] for r in out['review_records']['reviews']}, {'announced', 'completed'})
+
     def test_empty_titles_comments_fences_and_placeholder_criteria_rejected(self):
         self.start()
         for text in ("# Only title\n", "# Spec\nIntent\n## 验收标准\n",

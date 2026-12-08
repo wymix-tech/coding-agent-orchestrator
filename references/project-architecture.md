@@ -1,5 +1,7 @@
 # Project Architecture Skills
 
+Contents: Select and adopt; Modules and recovery; Custom rules; Verification support; Upgrade and packaging.
+
 Architecture Skills are project contracts under `.orchestrator/project/architecture/`.
 New explicit `cao init` projects require accepted rules before initialization plans
 and new Work. Pre-upgrade projects retain compatibility until explicit adoption;
@@ -33,6 +35,14 @@ and swap hash protects existing content. Apply does not create business files or
 execute commands. Missing variables, conflicting stack/scope paths and malformed
 rules fail. Review the diff before acceptance; do not change the chosen stack to
 make a template fit.
+
+If a draft already exists when the user chooses a different rule, preserve the
+input and edit it to match the chosen template and confirmed paths. Do not repeat
+draft, apply the old rule using the new choice's evidence, or ask the user to
+accept the old proposal. Primary host sessions may edit these architecture inputs
+before Work creation using file edit tools (write/edit/apply_patch), not shell
+commands. Run validate/diff/apply with the already observed choice;
+accepted Skills and receipts remain writable only through CAO commands.
 
 Then use ordinary setup identity/draft/plan/apply/check and project verification
 preparation. Read the architecture Skill when adapting the prepared initialization

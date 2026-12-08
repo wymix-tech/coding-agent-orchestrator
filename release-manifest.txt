@@ -1,6 +1,7 @@
 # Runtime files included in a skill/Release package.
 # Lines starting with "!" are excluded after the include patterns are expanded.
 SKILL.md
+release-manifest.txt
 README.md
 LICENSE
 package.json

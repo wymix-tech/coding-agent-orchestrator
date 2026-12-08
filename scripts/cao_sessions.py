@@ -370,6 +370,20 @@ def register_session(
         "observed_tools": (existing or {}).get("observed_tools"),
         **{key: existing[key] for key in ('review_ticket', 'review_output_sha256', 'review_artifacts', 'review_message_artifact', 'review_binding_error', 'review_read_paths', 'review_trace_paths', 'native_session_file') if existing and key in existing},
     }
+    # Attaching a Work in the current live session must not erase its observed
+    # user input or reset the correction budget. Restarted adapters have no
+    # matching host turn token and therefore cannot reuse execution intent.
+    if existing:
+        for key in ('latest_user_source', 'user_turn_id', 'turn_start_route_id', 'compacted_turn_id',
+                    'continued_turn_id', 'pending_question', 'pending_question_call_id', 'execution_intent'):
+            if key in existing:
+                session[key] = existing[key]
+    if existing and all(existing.get(key) == session.get(key) for key in ('work_item_id', 'kind', 'parent_session_id')):
+        for key in ('implementation_launch', 'implementation_binding', 'last_run_outcome', 'unfinished_calls'):
+            if key == 'implementation_binding' and existing.get('status') == 'ended':
+                continue  # Restarting an old child is not a new observed dispatch.
+            if key in existing:
+                session[key] = existing[key]
     save_session(repo, session)
     if previous_internal_id and previous_internal_id != internal_id:
         previous_path = session_path(repo, previous_internal_id)
@@ -390,7 +404,7 @@ def register_session(
 HANDOFF_IDENTITY_FIELDS = (
     "work_item", "session_id", "host", "reason", "step", "next_action",
     "path_assessment", "summary", "completed", "pending", "decisions",
-    "blockers", "verification", "continuity",
+    "blockers", "verification", "continuity", "source",
 )
 
 
@@ -399,7 +413,7 @@ def handoff_identity(handoff: dict[str, Any]) -> dict[str, Any]:
 
 
 @locked_repo
-def create_handoff(repo: Path, work: dict[str, Any], session_id: str | None, host: str | None, reason: str = "session stop") -> dict[str, Any]:
+def create_handoff(repo: Path, work: dict[str, Any], session_id: str | None, host: str | None, reason: str = "session stop", *, source='coordinator-declaration') -> dict[str, Any]:
     _refresh_work(repo, work)
     session = load_session(repo, session_id, host=host) if session_id else None
     existing_records = list_handoff_records(repo, work["id"])
@@ -433,6 +447,9 @@ def create_handoff(repo: Path, work: dict[str, Any], session_id: str | None, hos
         "blockers": work.get("blockers", []),
         "verification": work.get("verification"),
     }
+    handoff.update(event_id=handoff['id'], work_id=work['id'], generation=work.get('execution_generation', 0),
+                   occurred_at=handoff['created_at'], source=source,
+                   references=[dict(work['requirement'])] if work.get('requirement') else [])
     # Each Handoff is an independent immutable record. There is no flat latest
     # projection; readers derive the latest record from this history directory.
     # Repeated identical snapshots are idempotent: Stop fires after every tool

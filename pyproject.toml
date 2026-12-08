@@ -24,13 +24,14 @@ classifiers = [
 ]
 
 [project.scripts]
-cao = "scripts.cao:main"
+cao = "scripts.project_installation:main"
 
 [tool.setuptools]
 packages = ["scripts"]
 
 [tool.setuptools.data-files]
-"share/coding-agent-orchestrator" = ["package.json", "SKILL.md", "cao"]
+"share/coding-agent-orchestrator" = ["package.json", "SKILL.md", "cao", "README.md", "LICENSE", "plugin.json", "pyproject.toml", "release-manifest.txt"]
+"share/coding-agent-orchestrator/scripts" = ["scripts/*.py", "scripts/dashboard.html"]
 "share/coding-agent-orchestrator/templates" = ["templates/AGENTS.md", "templates/CLAUDE.md", "templates/pi-reviewer.md"]
 "share/coding-agent-orchestrator/references" = ["references/*.md"]
 "share/coding-agent-orchestrator/protocol" = ["protocol/*.json"]

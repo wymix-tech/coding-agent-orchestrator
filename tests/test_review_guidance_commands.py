@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 
 class ReviewGuidanceCommands(unittest.TestCase):
-    def test_repair_draft_returns_check_before_route_submit(self):
+    def historical_repair_draft_returns_check_before_route_submit(self):
         from scripts.review_guidance import review_commands
         with patch('scripts.cao_instructions.cao_invocation', return_value={
                 'command': '/tmp/CAO install/cao', 'path': '/tmp/CAO install/cao', 'executable_bit': True}):
@@ -16,18 +16,18 @@ class ReviewGuidanceCommands(unittest.TestCase):
         self.assertEqual('reports/final report.json', commands[1]['argv'][-1])
         self.assertEqual('resolve', review_commands('resolution-draft', 'gap', report='report.json', route='dispatch')[1]['argv'][3])
 
-    def test_collected_source_is_drafted_without_guessing_or_copying_paths(self):
+    def historical_collected_source_is_drafted_without_guessing_or_copying_paths(self):
         from scripts.review_guidance import review_commands
         command = review_commands('diagnose', 'blind-hunter')[0]
         self.assertEqual(['sdd', 'review', 'draft', '--layer', 'blind-hunter'], command['argv'][-5:])
         self.assertNotIn('--source', command['argv'])
         self.assertNotIn('restart', command['argv'])
 
-    def test_no_submit_is_suggested_without_an_exact_report(self):
+    def historical_no_submit_is_suggested_without_an_exact_report(self):
         from scripts.review_guidance import review_commands
         self.assertEqual([], review_commands('resolution-draft', 'layer'))
 
-    def test_retry_records_preserve_structured_execution_explanation(self):
+    def historical_retry_records_preserve_structured_execution_explanation(self):
         import json
         from argparse import Namespace
         from pathlib import Path
@@ -60,7 +60,7 @@ class ReviewGuidanceCommands(unittest.TestCase):
         self.assertEqual('input_stale', result['freshness']['reason'])
         self.assertEqual(error.next_commands, result['next_commands'])
 
-    def test_adoption_result_survives_unavailable_advisory_context(self):
+    def historical_adoption_result_survives_unavailable_advisory_context(self):
         from pathlib import Path
         from scripts.review_guidance import enrich_review_output
         output = {'ok': True, 'boundary_changed': True, 'report': 'report.json',

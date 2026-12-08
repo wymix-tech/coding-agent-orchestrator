@@ -8,15 +8,14 @@ from scripts.path_guard import repo_file
 
 def native_gate_evidence(repo, work):
     """Map existing native obligations once; never trust a stored derived pass."""
+    from scripts.orchestration_policy import enabled
+    if enabled(work):
+        return {}
     from scripts.cao_native_sync import native_route_state
     from scripts.cao_snapshot import code_snapshot
     from scripts.native_obligations import review_state, planning_state
     sdd = work.get('sdd') or {}
     result = {}
-    review = review_state(repo, work, code_snapshot)
-    if review.get('ready') and review.get('state') == 'recorded':
-        result['implementation_review'] = {'requirement_id': 'native_review', 'owner': sdd.get('provider'),
-                                           'evidence': review}
     decision = sdd.get('route_decision') or {}
     approval = sdd.get('spec_approval') or {}
     if (decision.get('provider') == 'bmad' and decision.get('approval_required')
@@ -52,7 +51,7 @@ def summarize(repo, work, lifecycle):
             from scripts.plan_navigation import repair
             item = {**item, 'next': repair(repo, work)}
         state = item.get('state')
-        status = ('not_applicable' if item.get('ready') and state == 'not_applicable' else
+        status = ('informational' if state == 'informational' else 'not_applicable' if item.get('ready') and state == 'not_applicable' else
                   'passed' if item.get('ready') else 'stale' if state == 'stale' else 'blocked')
         requirements.append({'requirement_id': name, 'owner': sdd.get('provider') if native else 'cao',
                              'category': 'process', 'source_refs': source_refs if native else [{'contract': 'cao.lifecycle', 'version': 1}],
@@ -62,6 +61,8 @@ def summarize(repo, work, lifecycle):
     # Route validation already checks these hashes and ownership. List them
     # explicitly so missing/empty artifacts are visible without rereviewing code.
     for artifact in route.get('required_artifacts', []):
+        if any(row['requirement_id'] == 'artifact:' + artifact['path'] for row in requirements):
+            continue
         try:
             path = repo_file(repo, artifact['path'])
             passed = path.is_file() and bool(path.read_bytes().strip())
@@ -78,7 +79,7 @@ def summarize(repo, work, lifecycle):
                 'requirements': [{key: row.get(key) for key in ('requirement_id', 'owner', 'category', 'source_refs', 'expected')}
                                  for row in requirements]}
     contract['sha256'] = hashlib.sha256(json.dumps(contract, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    blocked = [row for row in requirements if row['status'] not in {'passed', 'not_applicable'}]
+    blocked = [row for row in requirements if row['status'] not in {'passed', 'not_applicable', 'informational'}]
     return {'ready': not blocked, 'contract': contract, 'requirements': requirements,
             'blockers': blocked, 'native_gate_evidence': native_gate_evidence(repo, work),
             'note': 'CAO checks evidence and declared process/artefact obligations. Functional code review belongs to the SDD provider.'}

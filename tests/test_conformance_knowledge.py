@@ -90,7 +90,7 @@ class SessionConformance(unittest.TestCase):
         self.assertEqual(before, t.work()['sdd']['spec_approval'])
         self.assertEqual(inputs, review_inputs(t.repo, t.work(), cao.code_snapshot))
 
-    def test_preflight_fails_before_ticket_creation_and_no_read_definition_fails(self):
+    def historical_preflight_fails_before_ticket_creation_and_no_read_definition_fails(self):
         t = self.t
         out = self.prepare(expected=2)
         self.assertEqual('NATIVE_REVIEW_CAPABILITY_REQUIRED', out['error'])
@@ -100,7 +100,7 @@ class SessionConformance(unittest.TestCase):
         self.assertEqual('agent.tools', out['diagnostics'][0]['field'])
         self.assertFalse(t.work()['sdd'].get('native_reviews'))
 
-    def test_two_layer_real_cli_handoff_import_and_resolve_satisfies_one_native_gate(self):
+    def historical_two_layer_real_cli_handoff_import_and_resolve_satisfies_one_native_gate(self):
         t = self.t
         packages = self.prepare('--external-session')['reviews']
         self.assertEqual(2, len(packages))
@@ -156,7 +156,7 @@ class SessionConformance(unittest.TestCase):
         t.write('src/auth.py', 'changed = True\n')
         self.assertNotIn('implementation_review', native_gate_evidence(t.repo, t.work()))
 
-    def test_child_cannot_restart_coordinator_ticket(self):
+    def historical_child_cannot_restart_coordinator_ticket(self):
         t = self.t
         packages = self.prepare('--external-session')['reviews']
         t.hook('subagent_start', subagent_id='misguided-child')
@@ -166,7 +166,7 @@ class SessionConformance(unittest.TestCase):
         self.assertEqual('NATIVE_REVIEW_COORDINATOR_REQUIRED', out['error'])
         self.assertEqual(before, t.work()['sdd']['native_reviews'])
 
-    def test_same_error_returns_stable_stop_retry_and_primary_diagnostic(self):
+    def historical_same_error_returns_stable_stop_retry_and_primary_diagnostic(self):
         t = self.t
         package = self.prepare('--external-session')['reviews'][0]
         args = ('sdd', 'review', 'attach', '--layer', package['layer'], '--run', package['run_id'],
@@ -176,6 +176,28 @@ class SessionConformance(unittest.TestCase):
         self.assertEqual(one['repair_id'], two['repair_id'])
         self.assertTrue(two['pause_retry'])
         self.assertEqual('NATIVE_REVIEW_PRIMARY_SESSION', two['diagnostics'][0]['code'])
+
+    def test_coordinator_records_never_become_implementation_gate_evidence(self):
+        t = self.t
+        t.write('review-metadata.json', json.dumps({'request_id': 'conformance-1', 'provider': 'bmad',
+            'reviews': [{'key': 'edge', 'name': 'Edge', 'scope': 'Login'}]}))
+        announced = t.run_cli('sdd', 'review', 'announce', '--input', 'review-metadata.json')
+        t.write('review-result.json', json.dumps({'request_id': 'result-1', 'status': 'completed',
+                                                'outcome': 'approved', 'summary': 'SDD reported approval'}))
+        t.run_cli('sdd', 'review', 'record', '--review', announced['reviews'][0]['id'], '--input', 'review-result.json')
+        self.assertNotIn('implementation_review', native_gate_evidence(t.repo, t.work()))
+        self.assertIn('requirements_review', native_gate_evidence(t.repo, t.work()))
+        out = t.run_cli('conformance', 'show')
+        self.assertFalse(any(row['requirement_id'] == 'native_review' and row['status'] == 'passed' for row in out['requirements']))
+
+    def test_child_cannot_write_coordinator_records(self):
+        t = self.t
+        t.hook('subagent_start', subagent_id='review-child')
+        t.env['PI_SESSION_ID'] = 'review-child'
+        t.write('child-review.json', json.dumps({'request_id': 'child', 'provider': 'bmad',
+            'reviews': [{'key': 'edge', 'name': 'Edge', 'scope': 'Login'}]}))
+        out = t.run_cli('sdd', 'review', 'announce', '--input', 'child-review.json', expected=2)
+        self.assertEqual('REVIEW_RECORD_COORDINATOR_ONLY', out['error'])
 
     def test_empty_artifact_is_visible_without_reviewing_code(self):
         t = self.t
@@ -300,8 +322,7 @@ class CompletionKnowledgeIsolation(unittest.TestCase):
         (t.repo / '_bmad-output/bad-review.json').write_text('{}')
         code, output = t.run_cli('sdd', 'review', 'submit', '--layer', 'blind-hunter', '--report', '_bmad-output/bad-review.json')
         self.assertEqual(2, code, output)
-        self.assertEqual('NATIVE_REVIEW_REPORT_UNREGISTERED', output['error'])
-        self.assertEqual('$.report', output['diagnostics'][0]['field'])
+        self.assertEqual('SDD_REVIEW_EXECUTION_CONTROL_RETIRED', output['error'])
         complete_acceptance(t.repo, lambda repo, *args: t.run_cli(*args), prepare_only=True)
         t.review()
         self.assertEqual(0, t.run_cli('verify')[0])

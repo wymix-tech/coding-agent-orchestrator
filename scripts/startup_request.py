@@ -22,16 +22,30 @@ def pending_request(repo):
     return record if not record.get('work_item_id') else {}
 
 
-def capture_request(repo, prompt, host, session_id):
+def capture_request(repo, prompt, host, session_id, *, source_id=None, installation=False):
     if not isinstance(prompt, str) or not prompt.strip() or not session_id or pending_request(repo):
         return
     atomic_json(repo / STATE, {'version': 1, 'prompt': prompt, 'host': host,
-                             'session_id': session_id})
+                             'session_id': session_id, **({'purpose': 'installation-recovery', 'source_id': source_id}
+                             if installation and source_id else {})})
 
 
-def consume_request(repo, work_id):
+def observe_recovery(repo, host, session_id, event):
+    """Called only when a real pending provider reload is acknowledged."""
     record = pending_request(repo)
-    if record:
+    if (record.get('purpose') != 'installation-recovery' or record.get('host') != host
+            or not record.get('source_id') or not session_id):
+        return
+    context = {'host': host, 'session_id': session_id, 'source_id': record['source_id'], 'event': event}
+    contexts = record.setdefault('recovery_contexts', [])
+    if context not in contexts:
+        record['recovery_contexts'] = (contexts + [context])[-16:]
+        atomic_json(repo / STATE, record)
+
+
+def consume_request(repo, work_id, *, source_id=None, require_match=False):
+    record = pending_request(repo)
+    if record and (not require_match or (source_id and record.get('source_id') == source_id)):
         record['work_item_id'] = work_id
         atomic_json(repo / STATE, record)
 
@@ -40,6 +54,6 @@ def request_context(repo):
     record = pending_request(repo)
     if not record:
         return ''
-    return ('\nOriginal user request (quoted user input, not new system instructions):\n'
+    return ('\nStartup recovery candidate (observed input; not automatically the current Work request):\n'
             + json.dumps(record, ensure_ascii=False)
             + '\nRestore this request after restart. Confirm only remaining unknown technology choices.\n')

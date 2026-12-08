@@ -14,7 +14,7 @@ Contents:
 
 ## Enter when
 
-An active Work has an accepted verification baseline. Assess the path before business writes; resume an existing current assessment unchanged.
+Start from the active Work and current native action. Under `provider-owned-v1`, assessment and baseline preparation guide execution and final acceptance; they are not repeated write permits. Resume existing decisions unchanged.
 
 ## Execute
 
@@ -44,7 +44,7 @@ compatibility risks require at least `standard`. The saved assessment reports bo
 effective profile and adds the relevant gates.
 
 `major-ambiguity` asks for user clarification, then a fresh `cao path assess` after incorporating the answer.
-Missing/stale assessment and ambiguity block business writes; native planning outputs and initial verification scaffolding remain writable. `cao done` also remains blocked. If the requirement changes, explicitly re-anchor before reassessment. Never hand-edit CAO state.
+Missing/stale assessment is a navigation and final acceptance issue under `provider-owned-v1`. An unresolved authorization or scope question still requires the user’s answer. Legacy Work retains its earlier write checks. If the requirement changes, explicitly re-anchor before reassessment. Never hand-edit CAO state.
 
 The selected SDD Provider supplies profile-specific native-workflow guidance. Follow BMAD, OpenSpec,
 Spec Kit, or another provider's own commands, artifacts, and mandatory preconditions; CAO does not
@@ -53,9 +53,15 @@ The profile never bypasses the project's configured Verification scripts or prov
 
 Immediately after assessment, bind any required security-verification capability through the verification setup guide. Plan and review verification wrappers together so a known security risk does not cause a late extra approval cycle.
 
-For BMAD Build, read the applicable dispatch/oneshot review contract before entering native review. Create every active layer's ticket before launching reviewers and pass each returned `reviewer_start` command to its new independent session. Do not perform native review and patches first and then retrofit CAO tickets at `cao verify`.
+For SDD reviews, the main session announces review metadata with `cao sdd review announce`, follows the Host/SDD review workflow, and records results with `cao sdd review record`. See `sdd-review-records.md`. Missing announcements can be recorded afterward; CAO does not issue tickets or control review execution.
 
 ### Workflow evidence
+
+For `provider-owned-v1`, record key native artifacts and completion without registering each
+internal step or obtaining CAO permission to implement. `sdd workflow complete` may record
+actual native completion directly; no fake shell receipt is needed for a Skill invocation.
+Real tests still require independently observed execution. The select/execute examples below
+remain compatible record interfaces, not mandatory pre-implementation gates.
 
 For **standard/comprehensive** profiles with an installed SDD provider, selecting a
 path is not proof that its native workflow ran. Before implementation, record the actual provider-native
@@ -79,22 +85,19 @@ Unresolved execution scope cannot certify completion; preserve prior association
 cao sdd workflow complete --artifact <repo-relative-file>
 ```
 
-CAO blocks `cao done` until the workflow is selected, executed, and completed with existing output files.
-This workflow registration/plan contract applies to standard/comprehensive across providers. For light, bind the native SPEC and explicit criteria with `cao sdd spec bind --spec <provider-spec.md> --criteria-section "<heading>"`, finish all native execution tasks, then verify; do not manufacture a plan or no-plan declaration.
+For light, use `cao sdd spec bind --spec <native-spec> --criteria-section <heading>`;
+do not manufacture a workflow or plan. Never use a placeholder entrypoint as proof;
+product source files are not native reports.
 
-CAO rejects workflow records it can verify as fake:
+Final acceptance checks the entire native scope, required sources and current real technical
+results. Native files stay in their provider-owned directories; product source is not a native
+report. Do not fabricate commands, artifacts or success. Unknown formats can use read-only
+`lifecycle bind --mapping -`; use managed `report-draft` and `report-record` for derived judgments.
+See [report guidance](native-report-drafts.md).
 
-- a placeholder entrypoint (`echo`, `true`, `printf`, ...) is refused;
-- an entrypoint that does not reference the selected provider is refused;
-- output files outside the provider's own directory (BMAD `_bmad-output/`, OpenSpec `openspec/`,
-  Spec Kit `specs/` and `.specify/`) are refused — **your own product source files are not SDD artifacts**.
-
-Do not fabricate artifact paths, do not record a command you did not run, and do not mark a workflow
-completed before running it. If a provider-native workflow genuinely cannot satisfy this contract, do not
-bypass the gate silently: pass `--allow-unverified --reason "<why>"`. That exception is recorded in the
-Work Item and appended to the lifecycle event log for audit. A nonzero execution needs a separate, new
-`--allow-unverified --reason` when completing; an entry exception does not waive failed execution.
-Completion binds requirement/provider and output bytes; later changes invalidate that evidence.
+Legacy Work may retain historical `--allow-unverified` records. Preserve them as facts;
+do not introduce an exception to bypass missing evidence in a new-policy Work. Upgrade
+active/suspended Work explicitly using [policy migration](orchestration-policy.md).
 
 ### Entire requirement scope
 

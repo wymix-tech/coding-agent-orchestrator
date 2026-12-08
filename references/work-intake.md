@@ -73,7 +73,7 @@ are visible to the process (`CAO_HOST`, `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_
 are absent, CAO records nothing rather than inventing an `unknown` Session. Prefer `cao resume --host <host>
 --session <id>` so the Session is bound explicitly.
 
-Stop/turn_end may save a Handoff but do not end a Session; before_settle only reminds. Actual session_end
+Stop/turn_end may save a Handoff but do not end a Session; before_settle normally only reminds. Pi supports one explicitly scoped correction as described in [Task continuity](task-continuity.md#observed-request-sources-and-compaction). Actual session_end
 (or distinct subagent_stop) ends it. Claude Code uses SessionEnd and Pi 1.1.0 uses session_shutdown;
 Codex has no verified native exit hook. Missing native IDs report diagnostics, never a shared default Session.
 For an intentional transfer, create an explicit handoff; on actual exit add `--end-session` if needed:
@@ -136,3 +136,7 @@ Write a separate candidate, run `cao amend --work <id> --requirement <candidate>
 host tool observations; do not predict revision increments or bypass hooks.
 An actual changed business-state token requires inspection and a new preview.
 The new requirement invalidates affected evidence and requires fresh assessment.
+
+## Keep design in the selected native workflow
+
+After selecting BMAD, clarify and design through that workflow and write the real native SPEC. Generic brainstorming may inform thinking without requiring duplicate docs/superpowers output. Create/select the Work before nonexempt writes. Include every confirmed behavior and constraint in native Intent and Implementation Notes, even for compact oneshot work. Extra user-requested documents require existing write permission and a confirmed successful write before reference; a rejected write requires repairing the named condition. No generic design directory receives a write exemption.

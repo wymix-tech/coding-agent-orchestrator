@@ -70,11 +70,12 @@ def _query(repo, work, args):
         if not read_record(path):
             write_record(path, {'schema_version': 1, 'work_id': work['id'], 'run_id': args.run, 'reason': args.reason})
         return {'ok': True, 'status': 'cancellation_requested', 'note': 'Wait for the executor receipt; no PID is killed by this query process.'}
-    if action == "settle-effect":
+    if action in {"settle-effect", "settle-launch"}:
         from scripts.effect_resolution import settle
+        from scripts.implementation_handoff import settle_launch
         from scripts.state_store import repo_transaction
         with repo_transaction(repo):
-            return settle(repo, work, args)
+            return (settle_launch if action == 'settle-launch' else settle)(repo, work, args)
     if action == "finalize":
         from scripts.runtime_finalize import finalize
         return finalize(repo, work, args.run)
@@ -157,7 +158,7 @@ def cmd_runtime(args) -> int:
 def register_parser(sub) -> None:
     runtime = sub.add_parser("runtime", help="Inspect task execution facts without changing gates")
     commands = runtime.add_subparsers(dest="runtime_command", required=True)
-    for name in ("status", "effects", "events", "runs", "show", "logs", "recover", "rebuild", "prune", "configure", "finalize", "settle-effect", "cancel", "abandon"):
+    for name in ("status", "effects", "events", "runs", "show", "logs", "recover", "rebuild", "prune", "configure", "finalize", "settle-effect", "settle-launch", "cancel", "abandon"):
         parser = commands.add_parser(name)
         parser.add_argument("--repo", default=".")
         parser.add_argument("--work")
@@ -168,10 +169,15 @@ def register_parser(sub) -> None:
             parser.add_argument('--reason', required=True)
         if name == 'cancel':
             parser.add_argument('--reason', required=True)
-        if name == 'settle-effect':
+        if name in {'settle-effect', 'settle-launch'}:
             parser.add_argument('--host', required=True)
             parser.add_argument('--session', required=True)
-            parser.add_argument('--call', required=True)
+            if name == 'settle-effect':
+                selector = parser.add_mutually_exclusive_group(required=True)
+                selector.add_argument('--call')
+                selector.add_argument('--observation-event')
+            else:
+                parser.add_argument('--call', required=True)
             parser.add_argument('--evidence', required=True)
             parser.add_argument('--reason', required=True)
             parser.add_argument('--resolution', choices=['observed-complete', 'observed-stopped'], required=True)

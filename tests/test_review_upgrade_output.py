@@ -37,7 +37,7 @@ class ReviewUpgrade(unittest.TestCase):
                 run.pop('resolution_binding_version', None)
         save_work(self.t.repo, work)
 
-    def test_check_apply_idempotence_and_rollback(self):
+    def historical_check_apply_idempotence_and_rollback(self):
         before = copy.deepcopy(self.t.work()['sdd']['native_reviews'])
         preview = self.t.run_cli('sdd', 'review', 'migrate', '--check')
         self.assertEqual(2, len(preview['upgrade_layers']))
@@ -48,7 +48,7 @@ class ReviewUpgrade(unittest.TestCase):
         self.t.run_cli('sdd', 'review', 'migrate', '--rollback', upgraded['migration_id'])
         self.assertEqual(before, self.t.work()['sdd']['native_reviews'])
 
-    def test_rollback_cannot_discard_later_progress(self):
+    def historical_rollback_cannot_discard_later_progress(self):
         upgraded = self.t.run_cli('sdd', 'review', 'migrate', '--apply')
         from scripts.cao_work_store import load_work, save_work
         work = load_work(self.t.repo, self.t.wid)
@@ -57,7 +57,7 @@ class ReviewUpgrade(unittest.TestCase):
         result = self.t.run_cli('sdd', 'review', 'migrate', '--rollback', upgraded['migration_id'], expected=2)
         self.assertIn('PROGRESS_CHANGED', result['error'])
 
-    def test_agent_full_and_history_views_are_explicit(self):
+    def historical_agent_full_and_history_views_are_explicit(self):
         full = self.t.run_cli('--full-json', 'next')
         compact = self.t.run_cli('--agent-json', 'next')
         self.assertEqual(full['action'], compact['action'])

@@ -4,12 +4,11 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 REPO="${CAO_REPO:-$PWD}"
 
-if command -v cao >/dev/null 2>&1; then
-  set -- cao host-event --repo "$REPO" "$@"
-elif [ -x "$ROOT/cao" ]; then
-  set -- "$ROOT/cao" host-event --repo "$REPO" "$@"
+LOCAL="$REPO/.agents/skills/coding-agent-orchestrator/cao"
+if [ -f "$LOCAL" ]; then
+  set -- sh "$LOCAL" host-event --repo "$REPO" "$@"
 else
-  printf '%s\n' '[CAO] host-event unavailable; hook failed open' >&2
+  printf '%s\n' '[CAO] PROJECT_CAO_INSTALL_REQUIRED: install the project runtime copy' >&2
   exit 0
 fi
 

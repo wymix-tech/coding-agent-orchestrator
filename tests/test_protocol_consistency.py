@@ -9,7 +9,7 @@ from tests.helpers import complete_acceptance
 class ProtocolConsistency(RepairCase):
     setup_oneshot = test_native_omissions.NativeOmissionTests.setup_oneshot
     review = test_native_omissions.NativeOmissionTests.review
-    def test_oneshot_prepare_reuses_and_patch_submit_binds_new_snapshot(self):
+    def historical_oneshot_prepare_reuses_and_patch_submit_binds_new_snapshot(self):
         self.setup_oneshot()
         complete_acceptance(self.repo, lambda repo, *a: self.run_cli(*a), prepare_only=True)
         path = '_bmad/render/cao-fixture/step-oneshot.md'
@@ -57,7 +57,7 @@ class ProtocolConsistency(RepairCase):
         self.assertNotEqual(0, self.run_cli('runtime', 'configure', '--segment-bytes', '-1')[0])
         self.assertEqual(before, (self.repo / '.orchestrator/config.json').read_bytes())
 
-    def test_wrong_finding_id_is_rejected(self):
+    def historical_wrong_finding_id_is_rejected(self):
         self.setup_oneshot()
         report = self.fresh_report()
         data = json.loads(report.read_text())
@@ -89,7 +89,7 @@ class ProtocolConsistency(RepairCase):
         report.write_text(json.dumps(value))
         return report
 
-    def test_conflict_blocks_submit_and_resolve_rejects_oneshot(self):
+    def historical_conflict_blocks_submit_and_resolve_rejects_oneshot(self):
         self.setup_oneshot()
         report = self.fresh_report()
         data = json.loads(report.read_text())
@@ -101,7 +101,7 @@ class ProtocolConsistency(RepairCase):
         self.assertEqual('NATIVE_REVIEW_LOOPBACK_REQUIRED', self.run_cli('sdd', 'review', 'submit', '--layer', 'blind-hunter', '--report', report.relative_to(self.repo))[1]['error'])
         self.assertEqual('NATIVE_REVIEW_RESOLVE_NOT_APPLICABLE', self.run_cli('sdd', 'review', 'resolve', '--layer', 'blind-hunter', '--report', report.relative_to(self.repo))[1]['error'])
 
-    def test_restart_required_and_retains_history(self):
+    def historical_restart_required_and_retains_history(self):
         self.setup_oneshot()
         self.fresh_report()
         before = self.read_work(self.wid)['sdd']['native_reviews']['blind-hunter']['id']

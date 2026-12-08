@@ -79,12 +79,12 @@ PATH_RISK_MINIMUM: dict[str, str] = {
 
 
 PATH_RISK_GATES: dict[str, list[str]] = {
-    "security": ["security_review", "security_verification"],
+    "security": ["security_verification"],
     "data_migration": ["migration_plan", "rollback_plan", "data_verification"],
     "irreversible_change": ["recovery_plan", "explicit_human_confirmation"],
     "cross_system": ["integration_plan", "integration_verification"],
     "major_ambiguity": ["requirements_clarification"],
-    "external_contract": ["contract_review", "compatibility_verification"],
+    "external_contract": ["compatibility_verification"],
     "multi_module": ["integration_verification"],
     "compatibility": ["compatibility_verification"],
 }
@@ -92,8 +92,8 @@ PATH_RISK_GATES: dict[str, list[str]] = {
 
 PROFILE_BASE_GATES: dict[str, list[str]] = {
     "light": ["targeted_verification"],
-    "standard": ["scope_review", "tests", "implementation_review", "verification", "sdd_acceptance"],
-    "comprehensive": ["requirements_review", "design_review", "implementation_review", "verification", "sdd_acceptance"],
+    "standard": ["tests", "verification", "sdd_acceptance"],
+    "comprehensive": ["verification", "sdd_acceptance"],
 }
 
 

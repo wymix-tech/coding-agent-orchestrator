@@ -157,7 +157,7 @@ class SetupRecovery(unittest.TestCase):
 
 
 class NativeContracts(unittest.TestCase):
-    def test_current_renderer_requires_complete_review_and_referenced_finalize(self):
+    def test_current_renderer_binds_implementation_without_review_control(self):
         from scripts.native_contracts import resolve, validate
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
@@ -166,15 +166,16 @@ class NativeContracts(unittest.TestCase):
             (root / 'step-02-plan.md').write_text('Native rule')
             (root / 'step-03-implement.md').write_text('Launch a subagent')
             rules = [{'path': '_bmad/render/current/step-02-plan.md'}]
-            with self.assertRaisesRegex(ValueError, 'REVIEW_CONTRACT_REQUIRED'):
-                resolve(repo, rules, 'dispatch')
+            contracts = resolve(repo, rules, 'dispatch')
+            self.assertEqual(set(contracts), {'implementation'})
             (root / 'step-04-review.md').write_text('#### Blind (`blind-hunter`)\nFollow step-05-present.md\n')
-            with self.assertRaisesRegex(ValueError, 'CONTRACT_FILE_REQUIRED'):
-                resolve(repo, rules, 'dispatch')
+            self.assertEqual(resolve(repo, rules, 'dispatch'), contracts)
             (root / 'step-05-present.md').write_text('Finalize')
             contracts = resolve(repo, rules, 'dispatch')
             validate(repo, contracts)
             (root / 'step-05-present.md').write_text('Changed obligations')
+            validate(repo, contracts)
+            (root / 'step-03-implement.md').write_text('Changed implementation')
             with self.assertRaisesRegex(ValueError, 'CONTRACT_STALE'):
                 validate(repo, contracts)
 

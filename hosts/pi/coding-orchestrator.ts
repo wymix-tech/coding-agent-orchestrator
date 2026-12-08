@@ -1,4 +1,5 @@
 import type { AgentEndEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -7,7 +8,7 @@ import { enrollment, offlineAllowed } from "./internal/failure-policy.ts";
 import { createContextPresentation } from "./internal/context-presentation.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-type CaoReply = { decision?: "allow" | "deny"; additional_context?: string; reason?: string; diagnostic?: string };
+type CaoReply = { continuation?: { turn_id: string; reason: string; instruction: string }; decision?: "allow" | "deny"; additional_context?: string; reason?: string; diagnostic?: string };
 type Invocation = { code: number | null; out: string; error?: string; missing?: boolean };
 
 function invoke(command: string, args: string[], input: string, cwd: string): Promise<Invocation> {
@@ -63,10 +64,8 @@ function invoke(command: string, args: string[], input: string, cwd: string): Pr
 async function callCao(event: string, payload: object, cwd: string): Promise<CaoReply> {
   const args = ["host-event", "--repo", cwd, "--host", "pi"];
   const input = JSON.stringify({ cwd, ...payload, event });
-  let result = await invoke("cao", args, input, cwd);
-  if (result.missing) {
-    result = await invoke("sh", [path.join(ROOT, "cao"), ...args], input, cwd);
-  }
+  const localRoot = path.join(cwd, ".agents/skills/coding-agent-orchestrator");
+  const result = await invoke("sh", [path.join(localRoot, "cao"), ...args], input, cwd);
   if (result.error || result.code !== 0) {
     let detail = result.error || "CAO_UNAVAILABLE";
     try {
@@ -83,6 +82,10 @@ async function callCao(event: string, payload: object, cwd: string): Promise<Cao
       || !["allow", "deny"].includes(value.decision)
       || ["additional_context", "reason", "diagnostic"].some(key => value[key] !== undefined && typeof value[key] !== "string")) {
       throw Error("CAO_PROTOCOL_INVALID");
+    }
+    if (value.continuation !== undefined && (!value.continuation || typeof value.continuation !== 'object'
+      || ['turn_id', 'reason', 'instruction'].some(key => typeof value.continuation[key] !== 'string'))) {
+      throw Error('CAO_PROTOCOL_INVALID');
     }
     return value as CaoReply;
   } catch { return { diagnostic: "CAO_PROTOCOL_INVALID" }; }
@@ -141,6 +144,7 @@ export default function (pi: ExtensionAPI) {
   process.env.CAO_OUTPUT_MODE ??= 'agent';
   const presentation = createContextPresentation(pi);
   const diagnostics = new Set<string>(), reminders = new Set<string>(), continued = new Set<string>();
+  const userTurns = new Map<string, string>(), waiting = new Set<string>();
   const managed = new Set<string>(), managedSessions = new Set<string>();
 
   async function request(event: string, payload: object, ctx: ExtensionContext): Promise<CaoReply> {
@@ -153,7 +157,7 @@ export default function (pi: ExtensionAPI) {
     const mapped = lineage.kind === "subagent" ? ({ session_start: "subagent_start", session_end: "subagent_stop" } as Record<string, string>)[event] || event : event;
     const hostTools = typeof pi.getActiveTools === "function" ? pi.getActiveTools()
       : typeof pi.getAllTools === "function" ? pi.getAllTools().map(tool => tool.name) : undefined;
-    const result = await callCao(mapped, { ...payload, ...lineage, session_id: id,
+    const result = await callCao(mapped, { user_turn_id: userTurns.get(id), ...payload, ...lineage, session_id: id,
       native_session_file: (ctx.sessionManager as unknown as { getSessionFile?: () => string | undefined }).getSessionFile?.(),
       host_tools: hostTools, model: ctx.model?.id, provider: ctx.model?.provider }, ctx.cwd);
     presentation.show(result, ctx);
@@ -186,15 +190,37 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.on("session_start", async (event, ctx) => {
-    diagnostics.clear(); reminders.clear(); continued.clear();
+    diagnostics.clear(); reminders.clear(); continued.clear(); userTurns.clear(); waiting.clear();
     presentation.reset(ctx);
     remind(await request("session_start", event, ctx), ctx);
   });
 
-  pi.on("before_agent_start", async (event, ctx) => {
-    continued.delete(nativeSessionId(ctx));
+  pi.on("input", async (event, ctx) => {
+    const id = nativeSessionId(ctx);
+    // Only genuine user input starts a new correction budget. Extension messages
+    // invalidate automatic execution rather than granting a fresh budget.
+    if (event.source === 'interactive' || event.source === 'rpc') {
+      userTurns.set(id, randomUUID());
+      continued.delete(id);
+    } else {
+      userTurns.delete(id);
+    }
     reminders.clear();
-    const result = await request("prompt_submit", event, ctx);
+    if (event.source === 'interactive' || event.source === 'rpc') {
+      await request('prompt_submit', { prompt: event.text }, ctx);
+    } else {
+      await request('input_invalidated', {}, ctx);
+    }
+    return { action: 'continue' as const };
+  });
+
+  pi.on('ui_prompt_start', (_event, ctx) => { waiting.add(nativeSessionId(ctx)); });
+  pi.on('ui_prompt_end', (_event, ctx) => { waiting.delete(nativeSessionId(ctx)); });
+
+  pi.on("before_agent_start", async (event, ctx) => {
+    if (!userTurns.has(nativeSessionId(ctx))) continued.delete(nativeSessionId(ctx));
+    reminders.clear();
+    const result = await request("prompt_submit", { ...event, prompt_is_context: true }, ctx);
     if (result.additional_context) {
       return { message: { customType: "coding-agent-orchestrator", content: result.additional_context, display: false } };
     }
@@ -232,18 +258,45 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("agent_end", async (event, ctx) => {
-    remind(await request("turn_end", { last_assistant_message: lastAssistantMessage(event) }, ctx), ctx);
+    const assistant = [...event.messages].reverse().find(message => message.role === 'assistant');
+    const stop = assistant?.role === 'assistant' ? assistant.stopReason : undefined;
+    const outcome = stop === 'aborted' || stop === 'error' ? stop : stop === 'stop' ? 'completed' : undefined;
+    const unfinished = assistant?.role === 'assistant' && (outcome === 'aborted' || outcome === 'error')
+      ? assistant.content.filter(block => block.type === 'toolCall').slice(0, 20).map(block => ({
+        toolName: block.name, toolCallId: block.id,
+        input: typeof block.arguments?.path === 'string' && block.arguments.path.length < 4096
+          ? { path: block.arguments.path } : {},
+      })) : undefined;
+    remind(await request("turn_end", { last_assistant_message: lastAssistantMessage(event), outcome,
+      unfinished_calls: unfinished }, ctx), ctx);
+  });
+
+  pi.on('agent_settled', async (event, ctx) => {
+    // Aborted runs skip before_settle; observe the final fact without restarting.
+    if (event.aborted) {
+      remind(await request('turn_end', { outcome: 'aborted' }, ctx), ctx);
+    }
   });
 
   pi.on("agent_before_settle", async (event, ctx) => {
     const id = nativeSessionId(ctx);
-    const result = await request("before_settle", {}, ctx);
+    const canContinue = event.context.canContinue && event.outcome === 'completed'
+      && !waiting.has(id) && !event.continue && !(event.context.pendingMessages?.length);
+    const result = await request("before_settle", { can_continue: canContinue,
+      waiting_for_input: waiting.has(id), outcome: event.outcome }, ctx);
     remind(result, ctx);
-    if (result.decision === "deny" && event.context.canContinue && !continued.has(id)) {
+    const correction = result.continuation;
+    const suggested = correction && correction.turn_id === userTurns.get(id);
+    if ((result.decision === "deny" || suggested) && canContinue && !continued.has(id)) {
       continued.add(id);
       return { entries: [{ type: "custom_message" as const, customType: "coding-agent-orchestrator",
-        content: result.reason || "CAO requires correction", display: false }], continue: true };
+        content: suggested ? correction.instruction : result.reason || "CAO requires correction", display: false }], continue: true };
     }
+  });
+
+  pi.on('session_compact', async (_event, ctx) => {
+    reminders.clear();
+    remind(await request('after_compact', {}, ctx), ctx);
   });
 
   pi.on("session_before_compact", async (_event, ctx) => {
@@ -261,6 +314,6 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", async (event, ctx) => {
     await request("session_end", { reason: event.reason }, ctx);
     presentation.reset(ctx);
-    diagnostics.clear(); reminders.clear(); continued.clear();
+    diagnostics.clear(); reminders.clear(); continued.clear(); userTurns.clear(); waiting.clear();
   });
 }

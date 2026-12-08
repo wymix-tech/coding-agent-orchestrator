@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, existsSync} from 'node:fs';
+import {mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, existsSync, readdirSync} from 'node:fs';
 import {spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import os from 'node:os';
@@ -45,6 +45,7 @@ if mode=='bad-json': print('not-json'); sys.exit(0)
 if mode=='invalid': print(json.dumps({'decision':'unknown'})); sys.exit(0)
 reply={'decision':'allow'}
 if mode in ('deny','settle-deny'): reply={'decision':'deny','reason':'protected state'}
+if mode=='continue': reply['continuation']={'turn_id':r.get('user_turn_id'),'reason':'CURRENT_ACTION_REFRESH','instruction':'refresh current action'}
 if mode=='context': reply['additional_context']=os.environ.get('CAO_FAKE_CONTEXT','review scope')
 if mode=='deny-context': reply={'decision':'deny','reason':'protected state','additional_context':os.environ.get('CAO_FAKE_CONTEXT','review scope')}
 if mode=='bad-fields': reply['additional_context']={'not':'text'}
@@ -53,6 +54,9 @@ print(json.dumps(reply))
 `);
   writeFileSync(path.join(dir, 'cao'), '#!/bin/sh\nexec "${CAO_TEST_PYTHON:-python3}" ' +
     JSON.stringify(path.join(dir, 'fake.py')) + '\n', {mode: 0o755});
+  const local = path.join(dir, '.agents/skills/coding-agent-orchestrator');
+  mkdirSync(local, {recursive: true});
+  writeFileSync(path.join(local, 'cao'), readFileSync(path.join(dir, 'cao')), {mode: 0o755});
   const handlers = new Map(), sent = [], notices = [], widgets = new Map(), widgetUpdates = [];
   const commands = new Map(), renderers = new Map();
   install({on: (key, fn) => {handlers.set(key, fn); return () => handlers.delete(key);},
@@ -81,6 +85,7 @@ print(json.dumps(reply))
 
 function realCoreFixture(projectReady = true) {
   const f = fixture();
+  rmSync(path.join(f.dir, '.agents/skills/coding-agent-orchestrator'), {recursive: true});
   const python = process.env.CAO_TEST_PYTHON || 'python3';
   const core = path.resolve(import.meta.dirname, '../scripts/cao.py');
   const env = {...process.env};
@@ -137,6 +142,7 @@ test('real Pi hooks stop after provider installation and acknowledge host resour
     f.cli('init', '--host', 'pi');
     const ctx = f.context('same-conversation');
     await f.handlers.get('session_start')({reason: 'startup'}, ctx);
+    await f.handlers.get('input')({type: 'input', source: 'interactive', text: '开发一个登录系统'}, ctx);
     const initial = await f.handlers.get('before_agent_start')({prompt: '开发一个登录系统'}, ctx);
     assert.match(initial.message.content, /Ask technology-stack questions only AFTER/);
     assert.doesNotMatch(initial.message.content, /ONE bundled question/);
@@ -389,6 +395,54 @@ test('Pi native session and assistant payloads', posix, async () => {
     assert.equal(rows[3].event, 'session_end');
     assert.equal(rows[3].reason, 'quit');
   } finally {f.close();}
+});
+
+test('agent_end forwards the actual assistant outcome without inferring cancellation source', posix, async () => {
+  const f = fixture();
+  try {
+    const ctx = f.context('outcome');
+    for (const [stopReason, expected] of [['aborted', 'aborted'], ['error', 'error'], ['stop', 'completed']]) {
+      await f.handlers.get('agent_end')({type: 'agent_end', messages: [
+        {role: 'assistant', stopReason, content: [{type: 'text', text: 'partial result'}]},
+      ]}, ctx);
+      const row = f.rows().at(-1);
+      assert.equal(row.event, 'turn_end');
+      assert.equal(row.outcome, expected);
+      assert.equal(row.last_assistant_message, 'partial result');
+      assert.equal(row.reason, undefined);
+    }
+  } finally { f.close(); }
+});
+
+test('aborted response forwards unfinished call identities and paths, never source bodies', posix, async () => {
+  const f = fixture();
+  try {
+    await f.handlers.get('agent_end')({type: 'agent_end', messages: [
+      {role: 'assistant', stopReason: 'aborted', content: [
+        {type: 'toolCall', id: 'partial-write', name: 'write', arguments: {path: 'src/User.java', content: 'private source body'}},
+      ]},
+    ]}, f.context('partial'));
+    const row = f.rows().at(-1);
+    assert.equal(row.unfinished_calls?.length, 1);
+    assert.equal(row.unfinished_calls[0].toolCallId, 'partial-write');
+    assert.equal(row.unfinished_calls[0].input.path, 'src/User.java');
+    assert.ok(!JSON.stringify(row).includes('private source body'));
+  } finally { f.close(); }
+});
+
+test('final settled abort is observed even when before_settle was skipped', posix, async () => {
+  const f = fixture();
+  try {
+    assert.ok(f.handlers.has('agent_settled'));
+    const ctx = f.context('settled-abort');
+    assert.equal(await f.handlers.get('agent_settled')({type: 'agent_settled', aborted: true}, ctx), undefined);
+    assert.equal(f.rows().at(-1).event, 'turn_end');
+    assert.equal(f.rows().at(-1).outcome, 'aborted');
+    const count = f.rows().length;
+    await f.handlers.get('agent_settled')({type: 'agent_settled', aborted: false}, ctx);
+    assert.equal(f.rows().length, count);
+    assert.equal(f.sent.length, 0, 'observing abort must not request another turn');
+  } finally { f.close(); }
 });
 
 test('host parentSession metadata keeps reviewer events separate from primary', posix, async () => {
@@ -716,7 +770,7 @@ test('oversized bridge output is rejected instead of injected into context', pos
   } finally {f.close();}
 });
 
-test('missing console CLI uses checkout fallback', posix, async () => {
+test('project bridge works without a global console CLI', posix, async () => {
   const f = fixture();
   try {
     rmSync(path.join(f.dir, 'cao'));
@@ -776,7 +830,7 @@ test('bridge timeout is bounded and fail-closed', {...posix, timeout: 12000}, as
 });
 
 
-test('fallback accepts an interpreter path containing spaces', posix, async () => {
+test('project bridge accepts an interpreter path containing spaces', posix, async () => {
   const python = resolvePython();
   const dir = mkdtempSync(path.join(os.tmpdir(), 'cao python '));
   const previous = process.env.CAO_TEST_PYTHON;
@@ -975,6 +1029,31 @@ test('real Pi runtime correlates late tool results without changing result conte
   } finally { f.close(); }
 });
 
+test('real Pi abort recovery preserves unfinished call metadata without executing it', posix, async () => {
+  const f = realCoreFixture();
+  try {
+    mkdirSync(path.join(f.dir, '_bmad'));
+    f.cli('init', '--host', 'pi', '--sdd', 'bmad');
+    const request = f.cli('requirement', 'next-id', '--title', 'Interrupted implementation').path;
+    writeFileSync(path.join(f.dir, request), '# Recover the approved implementation');
+    const work = f.cli('start', '--requirement', request).work_item.id;
+    const ctx = f.context('abort-recovery', true);
+    await f.handlers.get('session_start')({reason: 'startup'}, ctx);
+    await f.handlers.get('agent_end')({type: 'agent_end', messages: [
+      {role: 'assistant', stopReason: 'aborted', content: [
+        {type: 'toolCall', id: 'unfinished-domain', name: 'write', arguments: {path: 'src/User.java', content: 'private source body'}},
+      ]},
+    ]}, ctx);
+    const recovery = f.sent.at(-1)[0].content;
+    assert.match(recovery, /src\/User.java/);
+    assert.match(recovery, /UNFINISHED_RESPONSE_CALL_NOT_EXECUTION_PROOF/);
+    assert.ok(!recovery.includes('private source body'));
+    assert.ok(!existsSync(path.join(f.dir, 'src/User.java')));
+    assert.ok(!f.cli('runtime', 'events', '--work', work).items.some(row => row.event === 'tool.started'));
+    assert.equal(f.cli('sessions', 'show', '--id', 'abort-recovery', '--host', 'pi').session.last_run_outcome, 'aborted');
+  } finally { f.close(); }
+});
+
 test('compaction and transfer hooks preserve continuity through advertised Pi events', posix, async () => {
   const f = fixture();
   try {
@@ -985,4 +1064,58 @@ test('compaction and transfer hooks preserve continuity through advertised Pi ev
     assert.deepEqual(f.rows().map(row => row.event), ['before_compact', 'before_transfer', 'before_transfer']);
     assert.ok(f.sent.every(([message]) => message.display === false));
   } finally {f.close();}
+});
+
+
+test('post-compaction refresh is separate context and carries current real user turn', posix, async () => {
+  const f = fixture();
+  try {
+    const ctx = f.context('compact');
+    await f.handlers.get('input')({type: 'input', source: 'interactive', text: 'build'}, ctx);
+    process.env.CAO_FAKE_MODE = 'context';
+    await f.handlers.get('session_compact')({type: 'session_compact'}, ctx);
+    const event = f.rows().at(-1);
+    assert.equal(event.event, 'after_compact');
+    assert.equal(typeof event.user_turn_id, 'string');
+    assert.ok(f.sent.some(([m]) => m.content === 'review scope'));
+  } finally { f.close(); }
+});
+
+test('continuation suggestion is bounded by real user input and respects abort or UI wait', posix, async () => {
+  const f = fixture();
+  try {
+    const ctx = f.context('turn');
+    await f.handlers.get('input')({type: 'input', source: 'interactive', text: 'build'}, ctx);
+    process.env.CAO_FAKE_MODE = 'continue';
+    assert.equal((await f.handlers.get('agent_before_settle')(settle(true), ctx)).continue, true);
+    await f.handlers.get('before_agent_start')({prompt: 'automatic retry'}, ctx);
+    await f.handlers.get('session_compact')({type: 'session_compact'}, ctx);
+    assert.equal(await f.handlers.get('agent_before_settle')(settle(true), ctx), undefined);
+    await f.handlers.get('input')({type: 'input', source: 'interactive', text: 'continue'}, ctx);
+    assert.equal(await f.handlers.get('agent_before_settle')({...settle(true), outcome: 'aborted'}, ctx), undefined);
+    await f.handlers.get('ui_prompt_start')({}, ctx);
+    assert.equal(await f.handlers.get('agent_before_settle')(settle(true), ctx), undefined);
+    await f.handlers.get('ui_prompt_end')({}, ctx);
+    assert.equal((await f.handlers.get('agent_before_settle')(settle(true), ctx)).continue, true);
+  } finally { f.close(); }
+});
+
+
+test('real core records raw input only, excluding expanded and extension prompts', posix, async () => {
+  const f = realCoreFixture();
+  try {
+    f.cli('init', '--host', 'pi');
+    const ctx = f.context('raw-source');
+    await f.handlers.get('input')({type: 'input', source: 'interactive', text: '/skill:build'}, ctx);
+    await f.handlers.get('before_agent_start')({prompt: 'Generated instructions including approval'}, ctx);
+    const evidence = path.join(f.dir, '.orchestrator/project/evidence');
+    const quotes = () => readdirSync(evidence).map(name => JSON.parse(readFileSync(path.join(evidence, name), 'utf8')))
+      .filter(row => row.source === 'host-user-input').map(row => row.quote);
+    assert.ok(quotes().includes('/skill:build'));
+    assert.ok(!quotes().includes('Generated instructions including approval'));
+    const before = quotes();
+    await f.handlers.get('input')({type: 'input', source: 'extension', text: 'Generated task'}, ctx);
+    await f.handlers.get('before_agent_start')({prompt: 'Generated task'}, ctx);
+    assert.deepEqual(quotes(), before);
+  } finally { f.close(); }
 });

@@ -43,7 +43,11 @@ class ModuleBoundaryTests(unittest.TestCase):
                     self.assertNotIn("scripts.cao", [alias.name for alias in node.names], path.name)
 
     def test_each_responsibility_module_imports_first_in_a_fresh_process(self):
-        for path in sorted((ROOT / "scripts").glob("cao_*.py")):
+        paths = [*sorted((ROOT / "scripts").glob("cao_*.py")),
+                 ROOT / 'scripts/implementation_handoff.py', ROOT / 'scripts/implementation_recovery.py',
+                 ROOT / 'scripts/request_binding.py', ROOT / 'scripts/setup_navigation.py',
+                 ROOT / 'scripts/spec_diagnostics.py', ROOT / 'scripts/child_context.py']
+        for path in paths:
             with self.subTest(module=path.stem):
                 result = subprocess.run(
                     [sys.executable, "-c", f"import scripts.{path.stem}"],
@@ -53,7 +57,7 @@ class ModuleBoundaryTests(unittest.TestCase):
 
     def test_only_entry_script_gets_control_command_exemption(self):
         self.assertTrue(cao_tool_policy.readonly_shell(f'{sys.executable} "{ROOT / "scripts/cao.py"}" status'))
-        for command in ('conformance show', 'conformance check', 'knowledge list', 'knowledge refresh'):
+        for command in ('conformance show', 'conformance check', 'knowledge list', 'knowledge refresh', 'request bind --source user-example', 'request intent --source user-example --intent execute', 'runtime settle-launch --host pi --session p --call c --resolution observed-stopped --evidence inspection.json --reason inspected'):
             self.assertTrue(cao_tool_policy.readonly_shell(f'{sys.executable} "{ROOT / "scripts/cao.py"}" {command}'))
         self.assertFalse(cao_tool_policy.readonly_shell(f'{sys.executable} "{ROOT / "scripts/cao_tool_policy.py"}" status'))
 

@@ -91,6 +91,68 @@ class RouteSync(unittest.TestCase):
         self.run_cli("sdd", "approval", "request")
         return self.hook("prompt_submit", prompt=text)
 
+    def test_route_propose_returns_current_navigation_including_unchanged(self):
+        for out in (self.propose(), self.propose()):
+            self.assertIn("next_action", out)
+            self.assertEqual(out["next_action"]["instruction"], out["next"])
+            self.assertIn("guidance", out)
+            self.assertEqual(self.run_cli("next")["action"]["reason"], out["next_action"]["reason"])
+
+    def test_json_error_names_file_position_and_reason(self):
+        self.write("route.json", '{"provider": "bmad" "route": "direct-build"}')
+        out = self.run_cli("sdd", "route", "propose", "--declaration", "route.json", expected=2)
+        detail = out["diagnostics"][0]
+        self.assertEqual("route.json", detail["path"])
+        self.assertEqual(1, detail["line"])
+        self.assertIn("delimiter", detail["parse_reason"])
+
+    def test_required_native_context_blocks_and_prose_links_only_warn(self):
+        spec = (self.repo / self.spec).read_text()
+        self.write(self.spec, spec.replace("status: 'draft'", "status: 'draft'\ncontext: [docs/required.md]"))
+        out = self.propose(expected=2)
+        self.assertEqual("NATIVE_CONTEXT_UNAVAILABLE", out["error"])
+        self.assertEqual("docs/required.md", out["diagnostics"][0]["path"])
+        self.write("docs/required.md", "confirmed design")
+        self.write(self.spec, (self.repo / self.spec).read_text() + "\nSee [optional](docs/optional.md).\n")
+        out = self.propose()
+        self.assertEqual("docs/optional.md", out["diagnostics"][0]["path"])
+        checked = self.run_cli("sdd", "route", "check", "--declaration", "route.json")
+        self.assertEqual("docs/optional.md", checked["diagnostics"][0]["path"])
+        (self.repo / "docs/required.md").unlink()
+        out = self.run_cli("sdd", "route", "show")
+        self.assertEqual("NATIVE_CONTEXT_UNAVAILABLE", out["state"]["reason"])
+
+    def test_default_list_projects_full_json_preserves_internal_schema(self):
+        compact = self.run_cli("list")
+        full = self.run_cli("list", "--full-json")
+        self.assertNotIn("sdd", compact["work_items"][0])
+        self.assertIn("sdd", full["work_items"][0])
+        self.assertEqual(1, compact["work_items_total"])
+        self.assertEqual(["next", "--work", self.wid], compact["work_items"][0]["next_commands"][0]["argv"][-3:])
+
+    def test_commented_context_metadata_survives_propose_and_state(self):
+        self.write("docs/design.md", "design")
+        self.write("docs/design#one,two.md", "design")
+        original = (self.repo / self.spec).read_text()
+        forms = ['context: docs/design.md # required',
+                 'context: [docs/design.md] # required',
+                 'context: [] # none',
+                 'context:\n  - docs/design.md # required',
+                 'context: "docs/design#one,two.md" # required',
+                 "context: ['docs/design#one,two.md'] # required",
+                 "context:\n- 'docs/design#one,two.md' # required"]
+        for form in forms:
+            with self.subTest(form=form):
+                self.write(self.spec, original.replace("status: 'draft'", "status: 'draft'\n" + form))
+                proposed = self.propose()
+                self.assertTrue(proposed["ok"])
+                shown = self.run_cli("sdd", "route", "show")
+                self.assertEqual("NATIVE_SPEC_APPROVAL_REQUIRED", shown["state"]["reason"])
+        (self.repo / "docs/design#one,two.md").unlink()
+        shown = self.run_cli("sdd", "route", "show")
+        self.assertEqual("NATIVE_CONTEXT_UNAVAILABLE", shown["state"]["reason"])
+        self.assertEqual("docs/design#one,two.md", shown["state"]["diagnostics"][0]["path"])
+
     def test_initial_baseline_does_not_reopen_or_reset_phase(self):
         work = self.work()
         self.assertNotEqual("reopened", work["execution"]["step"])

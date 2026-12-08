@@ -212,9 +212,15 @@ class CaoPathIsNeverGuessed(unittest.TestCase):
 
     def test_the_rendered_command_actually_runs(self):
         import shlex
-        prefix = parsed_cao_command(rendered_instructions("pi")["AGENTS.md"])
-        p = subprocess.run([*shlex.split(prefix), "--help"], cwd=str(ROOT), text=True, capture_output=True, timeout=30)
-        self.assertEqual(p.returncode, 0, f"rendered CAO command is not runnable: {prefix}")
+        from scripts.project_installation import install
+        with tempfile.TemporaryDirectory(prefix="cao rendered project ") as td:
+            repo = pathlib.Path(td)
+            install(repo, apply=True)
+            prefix = parsed_cao_command(rendered_instructions("pi")["AGENTS.md"])
+            self.assertEqual(shlex.split(prefix)[-1], '.agents/skills/coding-agent-orchestrator/cao')
+            p = subprocess.run([*shlex.split(prefix), "--help"], cwd=repo,
+                               text=True, capture_output=True, timeout=30)
+            self.assertEqual(p.returncode, 0, f"project-local command is not runnable: {prefix}: {p.stderr}")
 
     def test_the_implementation_is_never_exposed(self):
         """Agents must call the skill launcher, never `scripts/cao.py`."""

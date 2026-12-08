@@ -16,13 +16,15 @@ def technical_inputs(repo, work, cfg, *, manifest=None):
     declaration = ((work.get('sdd') or {}).get('acceptance') or {}).get('declaration') or {}
     excluded = {work['requirement']['path'], *declaration.get('sources', [])}
     binding = (work.get('sdd') or {}).get('spec_binding') or {}
+    from scripts.orchestration_policy import enabled as provider_owned
+    native_extensions = ('.md',) if provider_owned(work) else ('.md', '.yaml', '.yml')
     for key in ('spec', 'criteria'):
         if binding.get(key):
             excluded.add(binding[key]['path'])
-    excluded |= {path for path in ((work.get('sdd') or {}).get('workflow') or {}).get('artifacts', []) if path.endswith(('.md', '.yaml', '.yml'))}
+    excluded |= {path for path in ((work.get('sdd') or {}).get('workflow') or {}).get('artifacts', []) if path.endswith(native_extensions)}
     excluded |= sdd_acceptance_outputs(repo, work)
     route = (work.get('sdd') or {}).get('route_decision') or {}
-    excluded.update(row['path'] for row in route.get('required_artifacts', []) if row['path'].endswith(('.md', '.yaml', '.yml')))
+    excluded.update(row['path'] for row in route.get('required_artifacts', []) if row['path'].endswith(native_extensions))
     from scripts.review_artifacts import outputs as review_outputs
     excluded |= review_outputs(repo, work)
     # Original completion reports are a separate evidence domain, never product code.
@@ -38,10 +40,12 @@ def technical_inputs(repo, work, cfg, *, manifest=None):
         report_refs.extend({'path': row['path']} for row in process_records(repo, work) if row.get('path') and Path(row['path']).suffix.lower() in {'.md', '.json', '.yaml', '.yml', '.txt', '.log'})
         for ref in report_refs:
             name = ref['path']
-            provider_artifact(repo, name, provider_output_dirs(work['sdd']['provider'], repo))
+            from scripts.derived_evidence import resolve
+            resolve(repo, work, name)
             if Path(name).suffix.lower() not in {'.md', '.json', '.yaml', '.yml', '.txt', '.log'}:
                 raise ValueError('NATIVE_COMPLETION_REPORT_INVALID')
-            excluded.add(name)
+            if not provider_owned(work) or name in work['sdd'].get('native_execution_reports', []) or name in work['sdd'].get('native_completion_report_outputs', []):
+                excluded.add(name)
     from scripts.review_scope import acceptance_review_scope
     declaration_files, _ = acceptance_review_scope(repo, work)
     declaration_file = ((work.get('sdd') or {}).get('acceptance') or {}).get('declaration_file')
@@ -52,6 +56,12 @@ def technical_inputs(repo, work, cfg, *, manifest=None):
     from scripts.snapshot_scope import SOURCE_SUFFIXES
     code_suffixes = SOURCE_SUFFIXES - {'.md', '.yaml', '.yml'}
     excluded = {path for path in excluded if Path(path).suffix.lower() not in code_suffixes}
+    if provider_owned(work):
+        native_metadata = {'stories.yaml', 'sprint-status.yaml', 'sprint-status.yml'}
+        registered = set((work.get('sdd') or {}).get('native_execution_reports', []))
+        registered.update((work.get('sdd') or {}).get('native_completion_report_outputs', []))
+        excluded = {name for name in excluded if Path(name).suffix.lower() not in {'.yaml', '.yml'}
+                    or Path(name).name in native_metadata or name in registered}
     gates = set((work.get('path_assessment') or {}).get('required_gates', []))
     technical_gates = sorted(gates & {'tests', 'security_verification', 'verification', 'targeted_verification',
                                      'integration_verification', 'compatibility_verification', 'data_verification'})

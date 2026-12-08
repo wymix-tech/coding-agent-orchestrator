@@ -84,6 +84,8 @@ def cmd_sdd_workflow(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "error": "NO_WORK_ITEM"}, ensure_ascii=False, indent=2)); return 2
     sdd = work.setdefault("sdd", {})
     provider = str(sdd.get("provider") or "none")
+    from scripts.orchestration_policy import enabled as provider_owned
+    native_owned = provider_owned(work)
     unverified_reason = str(getattr(args, "reason", "") or "").strip()
     allow_unverified = bool(getattr(args, "allow_unverified", False))
     if allow_unverified and not unverified_reason:
@@ -97,12 +99,12 @@ def cmd_sdd_workflow(args: argparse.Namespace) -> int:
         skills = provider_native_skills(repo, provider)
         selected = workflow_skill_identity(repo, provider, entrypoint)
         explicit_skill = workflow_entrypoint_tokens(entrypoint)[:2] == ["invoke", "skill"]
-        if not allow_unverified and not selected and (explicit_skill or (skills and provider == "bmad")):
+        if not native_owned and not allow_unverified and not selected and (explicit_skill or (skills and provider == "bmad")):
             next_step = (f'Select an installed Skill: `cao sdd workflow select --name {skills[0]["name"]} --entrypoint "invoke skill {skills[0]["name"]}"`.'
                          if skills else "No matching native Skill is installed. Inspect the provider installation and its documented CLI/Skill entrypoint.")
             print(json.dumps({"ok": False, "error": "NATIVE_SKILL_REQUIRED", "skills": skills,
                               "next": next_step})); return 2
-        if allow_unverified:
+        if allow_unverified or native_owned:
             check = {"ok": True, "reason": None}
         else:
             check = validate_workflow_entrypoint(provider, name, entrypoint)
@@ -131,7 +133,7 @@ def cmd_sdd_workflow(args: argparse.Namespace) -> int:
             record_workflow_unverified(repo, work, provider, name, unverified_reason)
         work.setdefault("execution", {})["step"] = "native-sdd-workflow-selected"
         guidance = skill_invocation_guidance(repo, provider, entrypoint)
-        if selected == "bmad-build":
+        if selected == "bmad-build" and not native_owned:
             guidance += (" CAO quality profile and BMAD route are separate. After native planning creates a SPEC, "
                          "bind it immediately with `cao sdd artifact bind --artifact <spec>`; submit installed routing rules, "
                          "their hashes/quotes, required artifacts and omitted-planning replacements with "
@@ -140,6 +142,9 @@ def cmd_sdd_workflow(args: argparse.Namespace) -> int:
                          "run `cao sdd approval request`, and wait for explicit user approval; technical option answers "
                          "are not SPEC approval. Run `cao sdd sync` at native stage transitions.")
         work["execution"]["next_action"] = action("agent", f"Execute the selected native SDD workflow `{name}` via `{entrypoint}` now. Do not skip its native prerequisites, and do not implement the change yourself instead of running the workflow - `cao done` refuses completion until it has actually run and its artifacts are recorded.{guidance} Then record the execution with `cao sdd workflow execute --command \"<command actually run>\" --exit-code <code> --work {work['id']}`, and record the real output files with `cao sdd workflow complete --work {work['id']} --artifact <repo-relative-file>`.")
+        if native_owned:
+            work['execution']['next_action'] = action('agent',
+                f'Continue the selected native workflow `{name}` using `{entrypoint}`. SDD/Host own implementation and review. Record review metadata/results in the main session, then record native completion with `cao sdd workflow complete --work {work["id"]} --artifact <actual-output>`; final evidence and project verification follow.')
     elif args.workflow_action == "execute":
         workflow = sdd.get("workflow") or {}
         if not workflow.get("name") or not workflow.get("entrypoint"):
@@ -184,13 +189,13 @@ def cmd_sdd_workflow(args: argparse.Namespace) -> int:
         work.setdefault("execution", {})["step"] = "native-sdd-workflow-executed"
         work["execution"]["next_action"] = action("agent", f"Record the real output files produced by `{workflow.get('name')}` with `cao sdd workflow complete --work {work['id']} --artifact <repo-relative-file>` (repeat --artifact for each file).")
     elif args.workflow_action == "complete":
-        planning = planning_state(repo, work)
+        planning = {'ready': True} if native_owned else planning_state(repo, work)
         if not planning['ready']:
             print(json.dumps({'ok': False, 'error': planning['reason'].split(':', 1)[0], **planning})); return 2
         workflow = sdd.get("workflow") or {}
         if not workflow.get("name") or not workflow.get("entrypoint"):
             print(json.dumps({"ok": False, "error": "NATIVE_WORKFLOW_NOT_SELECTED", "next": f"Run `cao sdd workflow select --name \"<workflow name>\" --entrypoint \"<native workflow command or skill>\" --work {work['id']}` first."}, ensure_ascii=False, indent=2)); return 2
-        if not workflow.get("execution") and not allow_unverified:
+        if not workflow.get("execution") and not allow_unverified and not native_owned:
             print(json.dumps({
                 "ok": False,
                 "error": "NATIVE_WORKFLOW_EXECUTION_REQUIRED",
@@ -232,6 +237,9 @@ def cmd_sdd_workflow(args: argparse.Namespace) -> int:
             artifacts.append(ref)
         workflow["artifacts"] = [ref["path"] for ref in refs]
         workflow["artifact_hashes"] = {ref["path"]: ref["sha256"] for ref in refs}
+        if native_owned:
+            workflow.update(provider=provider, requirement_sha256=work['requirement']['sha256'],
+                            completion_declaration={'source': 'coordinator-declaration', 'at': now()})
         decision = work['sdd'].get('route_decision') or {}
         if provider == 'bmad' and decision.get('build_route') == 'dispatch' and decision.get('primary_artifact') in workflow['artifacts']:
             from scripts.native_metadata import POLICY, semantic_hash
@@ -275,6 +283,8 @@ def cmd_sdd_workflow(args: argparse.Namespace) -> int:
             record_workflow_unverified(repo, work, provider, str(workflow.get("name") or ""), unverified_reason, "complete")
         work["execution"]["step"] = "native-sdd-workflow-completed"
         work["execution"]["next_action"] = action("agent", "Continue implementation/review/verification according to the selected path; record manual reviews with `cao gate satisfy`, record additional native workflow outputs if produced, then run configured `cao verify` for derived gates and `cao done`.")
+        if native_owned:
+            work['execution']['next_action'] = action('agent', 'Native completion is recorded as a coordinator declaration. Run conformance check, resolve required evidence gaps, then run project verification and done.')
     from scripts.runtime_store import queue_record
     names = {"select": "selected", "execute": "execution_recorded", "complete": "completed"}
     queue_record(repo, work, "workflow." + names[args.workflow_action],
@@ -329,37 +339,9 @@ def cmd_sdd_spec(args: argparse.Namespace) -> int:
 
 
 def cmd_sdd_review(args: argparse.Namespace) -> int:
-    if args.review_action == 'report-check':
-        from scripts.review_report_validation import check
-        repo = repo_root(args.repo)
-        work = resolve_work(repo, args.work)
-        if not work:
-            print(json.dumps({'ok': False, 'error': 'NO_ACTIVE_WORK_ITEM'})); return 2
-        output = check(repo, work, args.layer, args.report)
-        from scripts.review_guidance import enrich_review_output
-        enrich_review_output(work, args.review_action, args.layer, output, repo=repo)
-        print(json.dumps(output, ensure_ascii=False))
-        return 0 if output['ok'] else 2
-    # A review experiment must not hold the repository state lock while tests run.
-    if args.review_action == 'check':
-        from scripts.state_store import repo_transaction
-        from scripts.review_checks import run_check
-        repo = repo_root(args.repo)
-        with repo_transaction(repo):
-            ensure_initialized(repo)
-            work = resolve_work(repo, args.work)
-        if not work or work.get('status') != 'active':
-            print(json.dumps({'ok': False, 'error': 'NO_ACTIVE_WORK_ITEM'})); return 2
-        try:
-            output = run_check(repo, work, args.layer, args.script, host_session_identity(None),
-                               getattr(args, 'reviewer_session', None))
-        except (ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
-            from scripts.review_diagnostics import failure
-            with repo_transaction(repo):
-                output = failure(repo, work, args, exc)
-        print(json.dumps(output, ensure_ascii=False))
-        return 0 if output['ok'] else 2
-    return _cmd_sdd_review_locked(args)
+    """Compatibility entry delegates to the informational record interface."""
+    from scripts.sdd_review_records import command
+    return command(args)
 
 
 @locked_command

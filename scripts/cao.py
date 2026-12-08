@@ -15,6 +15,18 @@ if __package__ in (None, ""):
     if _source_root not in sys.path:
         sys.path.insert(0, _source_root)
 
+# Project routing must precede imports of project domain modules.
+if __name__ == "__main__":
+    from scripts.project_installation import forward
+    try:
+        forwarded = forward(sys.argv[1:])
+    except (OSError, ValueError) as exc:
+        import json
+        print(json.dumps({'ok': False, 'error': str(exc)}))
+        sys.exit(2)
+    if forwarded is not None:
+        sys.exit(forwarded)
+
 from scripts.cao_defaults import (
     ACTION_TYPES,
     AUTO_DERIVED_GATES,

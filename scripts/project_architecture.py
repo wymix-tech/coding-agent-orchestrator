@@ -124,7 +124,9 @@ def catalog(repo):
             rid = meta['rule_id']
             if rid in rows:
                 raise ValueError('ARCHITECTURE_DUPLICATE_ID: ' + rid)
-            rows[rid] = {'metadata': meta, 'origin': origin, 'path': str(path), 'text': text}
+            rows[rid] = {'metadata': meta, 'origin': origin, 'path': str(path), 'text': text,
+                         'question_option': {'label': rid[:60],
+                             'description': 'Use architecture rule ' + rid + ' (style: ' + meta['style'] + ').'}}
     return rows
 
 
@@ -177,8 +179,12 @@ def state(repo, scopes=None, work=None, *, required=False):
         return {'ready': True, 'rules': rules, 'missing_scopes': missing,
                 'instruction': 'Read every applicable architecture Skill before planning, writes and review. Preserve dependency and data boundaries; semantic review belongs to the provider.'}
     except (ValueError, OSError) as exc:
+        from scripts.setup_navigation import identity_navigation
+        setup = identity_navigation(repo, scopes[0] if len(scopes) == 1 else 'root')
         return {'ready': False, 'reason': str(exc).split(':')[0], 'detail': str(exc),
-                'next': 'Run `cao project architecture list`; select the applicable style and collect missing package identity with `cao project setup identity`. Draft using accepted scope/identity paths, then validate/diff/apply. For changed rules inspect diff; for existing Work review and run `cao project bind --refresh --work <id>`, preserving progress.'}
+                'setup': setup,
+                'next': 'Run `cao project architecture list`; select the applicable style. ' + setup['instruction']
+                        + ' Draft using accepted scope/identity paths, then validate/diff/apply. For changed rules inspect diff; for existing Work review and run `cao project bind --refresh --work <id>`, preserving progress.'}
 
 
 def context_excerpt(repo, work):
@@ -211,7 +217,9 @@ def draft(repo, scope, template, variables):
             raise ValueError('ARCHITECTURE_SCOPE_PATH_MISMATCH')
     path = safe(repo, ROOT / 'architecture-inputs' / (scope + '.md'))
     if path.exists():
-        raise ValueError('ARCHITECTURE_DRAFT_EXISTS: preserve/edit existing input')
+        raise ValueError('ARCHITECTURE_DRAFT_EXISTS: preserve/edit existing input '
+                         + str(path.relative_to(repo))
+                         + '; retain the observed user choice, edit this input to match it, then validate/diff/apply')
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('x', encoding='utf-8') as stream:
         stream.write(text)
@@ -240,10 +248,12 @@ def writable_input(repo, target):
         path = Path(target)
         if path.is_absolute():
             path = path.relative_to(repo)
-        safe(repo, path)
+        target = safe(repo, path)
+        if target.exists() and (not target.is_file() or target.stat().st_nlink != 1):
+            return False
         return (path.parent == ROOT / 'architecture-inputs' and path.suffix == '.md') or (
             path.is_relative_to(DIRECTORY / 'custom') and path.suffix == '.md')
-    except (ValueError, OSError):
+    except (ValueError, OSError, RuntimeError):
         return False
 
 

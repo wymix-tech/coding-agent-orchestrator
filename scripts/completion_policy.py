@@ -123,7 +123,9 @@ def workflow_ready(work: dict, repo: Path) -> tuple[bool, str | None]:
             or workflow.get("provider") != sdd.get("provider")):
         return False, "native SDD workflow evidence is stale"
     execution = workflow.get("execution") or {}
-    if not execution and not (workflow.get("unverified") or {}).get("allowed"):
+    from scripts.orchestration_policy import enabled as provider_owned
+    declared = provider_owned(work) and (workflow.get('completion_declaration') or {}).get('source') == 'coordinator-declaration'
+    if not execution and not declared and not (workflow.get("unverified") or {}).get("allowed"):
         return False, "native SDD workflow has no recorded execution"
     exception = workflow.get("failure_exception") or {}
     if execution and execution.get("exit_code") != 0:

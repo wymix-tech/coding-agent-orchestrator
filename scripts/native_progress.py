@@ -1,5 +1,7 @@
 """Work-bound Direct Build tasks, separate from shared BMAD sprint discovery."""
 import hashlib
+from collections import Counter
+from copy import deepcopy
 import re
 from pathlib import Path
 from typing import Any, Callable
@@ -29,7 +31,19 @@ def spec_task_state(repo: Path, work: dict[str, Any], dirs: list[str],
     sources = {decision["primary_artifact"]}
     sources.update(item["path"] for item in decision.get("required_artifacts", [])
                    if item.get("role") == "spec")
-    observations, pending = {}, []
+    from scripts.orchestration_policy import enabled
+    revisable = enabled(work) and work.get("status") in {"active", "suspended"}
+    observations, pending, scopes = {}, [], {}
+    if revisable:
+        scopes = deepcopy((work.get("sdd") or {}).get("spec_task_scope") or {})
+        for source in scopes.keys() - sources:
+            scope = scopes[source]
+            prior = scope.get("current", scope.get("descriptions", []))
+            if prior:
+                scope.setdefault("revisions", []).append({"sha256": None,
+                    "prior_sha256": scope.get("sha256"), "prior": prior,
+                    "current": [], "removed": prior, "added": [], "source_retired": True})
+                scope.update(current=[], sha256=None)
     next_step = ("Finish every task in the current route's native SPEC Tasks & Acceptance sections; "
                  "`--no-plan` does not remove SPEC tasks. Native compile/test failures stay inside SDD implementation: "
                  "repair and rerun its checks, then complete native review, acceptance and close duties. "
@@ -53,17 +67,31 @@ def spec_task_state(repo: Path, work: dict[str, Any], dirs: list[str],
                         selected_level = heading[0]
                 elif selected_level is not None:
                     tasks.extend(task_reader(line))
-            if not tasks:
+            if not tasks and not (revisable and previous):
                 if previous:
                     raise ValueError("BMAD_SPEC_TASK_REMOVED: " + source)
                 continue  # Native oneshot has Intent rather than a task checklist.
             descriptions = sorted(task["description"] for task in tasks)
-            if any(descriptions.count(value) < previous.get("descriptions", []).count(value)
+            if not revisable and any(descriptions.count(value) < previous.get("descriptions", []).count(value)
                    for value in previous.get("descriptions", [])):
                 raise ValueError("BMAD_SPEC_TASK_REMOVED: " + source)
             observations[source] = {"sha256": hashlib.sha256(raw).hexdigest(), "total": len(tasks),
                                     "checked": sum(task["done"] for task in tasks),
                                     "descriptions": descriptions}
+            if revisable:
+                scope = deepcopy(previous) if previous else {"descriptions": descriptions}
+                prior = scope.get("current", scope["descriptions"])
+                revisions = scope.setdefault("revisions", [])
+                sha256 = observations[source]["sha256"]
+                if scope.get("sha256") != sha256:
+                    revisions.append({"sha256": sha256, "prior_sha256": scope.get("sha256"),
+                                      "prior": prior, "current": descriptions,
+                                      "removed": sorted((Counter(prior) - Counter(descriptions)).elements()),
+                                      "added": sorted((Counter(descriptions) - Counter(prior)).elements())})
+                scope.update(current=descriptions, sha256=sha256)
+                scopes[source] = scope
+            else:
+                scopes[source] = {"descriptions": descriptions}
             pending.extend(f"{source}: {task['description'] or 'unnamed task'}"
                            for task in tasks if not task["done"])
         if not observations:
@@ -77,7 +105,7 @@ def spec_task_state(repo: Path, work: dict[str, Any], dirs: list[str],
                 "reason": "BMAD_SPEC_TASKS_NOT_DONE" if pending else None,
                 "raw": raw_state, "canonical": "completed" if not pending else "in_progress" if checked else "ready",
                 "observations": observations, "pending_plan_items": pending,
-                "spec_task_scope": {key: {"descriptions": item["descriptions"]} for key, item in observations.items()},
+                "spec_task_scope": scopes,
                 "next": next_step if pending else None}
     except (ValueError, OSError, UnicodeError, RuntimeError) as exc:
         return {"ready": False, "state": "blocked", "reason": str(exc), "next": next_step}

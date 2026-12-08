@@ -8,12 +8,25 @@ missing applicable identity and layout choices; never infer user authorization
 from generated files. A package/distribution name, namespace/import name, module
 path and local directory are different identities.
 
+Read identity `field_guidance` before proposing a name. For Maven, `name` is a
+display title and may contain Chinese text and internal spaces (for example
+`企业 OA 系统`); `artifact_id`, `group_id` and `namespace` remain technical
+identifiers. Other rules retain their tool-specific name restrictions. If an
+identity answer fails validation, stay on that field, preserve saved answers,
+and use the returned identity command and field guidance. Do not switch to
+setup plan or edit a nonexistent setup input to recover an interview error.
+
 For empty runtime products, no business Work is needed or allowed until setup is
 ready. No temporary Work, no blanket src/ exemption, no application functionality
 in provider outputs. Existing products are reused and active Work retains progress.
 
 1. `cao project setup rules` lists built-in identity/layout conveniences. These are
    not a language whitelist. Inspect the required fields and capabilities.
+   Initialization rules and architecture templates are different namespaces:
+   accepted Java/Maven uses `--rule java-maven`, not an architecture template such
+   as `spring-boot-modular-ddd`. Follow returned compatible setup candidates and
+   preserve saved identity answers. An unsupported accepted combination (for
+   example Java/Bazel) requires an explicit plan, not a silent switch to Maven.
 2. Collect applicable identity, versions and layout with a sequential interview.
    Run `cao project setup identity --rule <rule> --scope <scope>`; ask only the
    returned `next_field`, wait for the user to enter it, then save with the same
@@ -24,7 +37,11 @@ in provider outputs. Existing products are reused and active Work retains progre
    suggestions and confirm them individually. Use a request-bound question option
    whose label or description contains the exact proposed value (for example,
    label `确认`, description `使用 com.test.demo`). Its selected answer preserves
-   that value as evidence; do not require the user to retype it. An unbound plain
+   that value as evidence; do not require the user to retype it. With multiple
+   questions using the same label, keep the exact question index/text in the real
+   reply; descriptions from other questions or unselected options are not evidence.
+   Failed replies are not authorization; ambiguous question matches preserve only
+   the actual reply, not a proposed option description. An unbound plain
    `确认` cannot authorize an unstored proposal. For architecture choices, expose
    a human-readable option and put the exact rule ID in its description instead
    of requiring users to type internal rule names. For another stack, use

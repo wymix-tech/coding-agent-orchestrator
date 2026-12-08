@@ -18,7 +18,11 @@
         "turn_end",
         "before_settle",
         "session_end",
-        "file_changed"
+        "file_changed",
+        "before_compact",
+        "after_compact",
+        "before_transfer",
+        "input_invalidated"
       ],
       "description": "Canonical events: stop/turn_end/before_settle do not end a session; session_end and subagent_stop do. Native aliases are normalized by the CLI."
     },
@@ -99,6 +103,66 @@
         }
       },
       "additionalProperties": true
+    },
+    "user_turn_id": {
+      "type": "string",
+      "description": "Host identity of genuine user input; retries and compaction preserve it."
+    },
+    "can_continue": {
+      "type": "boolean"
+    },
+    "waiting_for_input": {
+      "type": "boolean"
+    },
+    "unfinished_calls": {
+      "type": "array",
+      "maxItems": 20,
+      "description": "Host-observed calls in an interrupted assistant response; identities and bounded path metadata only, no source bodies or execution claim.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "toolName": {
+            "type": "string"
+          },
+          "toolCallId": {
+            "type": "string"
+          },
+          "input": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "outcome": {
+      "enum": [
+        "completed",
+        "aborted",
+        "error"
+      ]
+    },
+    "prompt_is_context": {
+      "type": "boolean",
+      "description": "Expanded/generated prompt for context refresh; never a new observed user source."
+    },
+    "runtime_state": {
+      "type": "string",
+      "enum": [
+        "running",
+        "outcome_unknown",
+        "finished"
+      ],
+      "description": "Explicit Host execution status; absent means no additional process-liveness observation."
+    },
+    "parent_tool_call_id": {
+      "type": "string",
+      "description": "Optional actual Host-provided parent call identity; never inferred from task text or sibling sessions."
     }
   },
   "additionalProperties": true

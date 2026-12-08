@@ -255,8 +255,11 @@ def state(repo, scope='root'):
         return {**background, 'stage': 'context_required'}
     record = read(scope_path(repo, scope))
     if not record:
+        from scripts.setup_navigation import identity_navigation
+        navigation = identity_navigation(repo, scope)
         return {'ready': False, 'stage': 'identity_required', 'reason': 'PROJECT_SETUP_REQUIRED',
-                'next': 'Run `cao project setup rules`, then `cao project setup identity --rule <applicable-rule>`. Ask and save one missing identity field at a time; then draft/plan/apply/check.'}
+                'setup': navigation, 'next': navigation['instruction']
+                        + ' Ask and save one missing identity field at a time; then draft/plan/apply/check.'}
     plan = record['plan']
     if 'architecture' in plan:
         from scripts.project_architecture import state as architecture_state

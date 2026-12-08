@@ -71,20 +71,19 @@ def execution_guidance(repo, work, row, *, fresh=False, readiness=None):
         # again through completion evidence (which would recurse).
         ready = binding_readiness(repo, work) if readiness is None else readiness
         if not ready.get('ready'):
-            from scripts.review_guidance import progress_commands, anchor_commands
-            blockers = ready.get('blockers', [])
-            if blockers and blockers[0].get('obligation') == 'native_review':
-                progress = blockers[0].get('review_progress')
-                if progress:
-                    commands = progress_commands(work, progress)
-                    if commands:
-                        return anchor_commands(work, commands)
             return [{'argv': launcher_argv() + ['next', *identity],
                      'purpose': 'Continue the current workflow phase. Preserve this execution for repair evidence; completion binding prerequisites are not satisfied.'}]
         canonical = row.get('canonical_report')
         refs = [ref for ref in row.get('reports', []) if not canonical or ref['path'] == canonical]
         refs = refs[:20]
         if refs:
+            from scripts.orchestration_policy import enabled as provider_owned
+            from scripts.lifecycle_contract import NATIVE_VERIFICATION_GATES
+            required = set((work.get('path_assessment') or {}).get('required_gates', [])) & NATIVE_VERIFICATION_GATES
+            covered = set((row.get('observation') or {}).get('gate_coverage', []))
+            if provider_owned(work) and required - covered:
+                return [{'argv': [*prefix, 'report-draft', *identity, '--log', refs[0]['path']],
+                         'purpose': 'Create pending checks for every required native duty; record actual judgments with report-record, then bind its immutable revision.'}]
             argv = [*prefix, 'bind', *identity]
             for ref in refs:
                 argv.extend(['--report', ref['path']])
@@ -122,51 +121,9 @@ def execution_guidance(repo, work, row, *, fresh=False, readiness=None):
 
 
 def receipt_review_impact(repo, work):
-    """Diagnose source changes against frozen review inputs, never source prose.
-
-    A source full hash can change for completion metadata while frozen Intent,
-    instructions and acceptance remain current. Missing review context cannot
-    establish that exception. Repair evidence alone retains the prior review.
-    """
-    from scripts.native_obligations import review_inputs, active_layers, review_integrity
-    from scripts.cao_snapshot import code_snapshot
-    if (work.get('sdd') or {}).get('provider') != 'bmad':
-        return {'state': 'not_applicable', 'refresh_code_review': False}
-    records = (work.get('sdd') or {}).get('native_reviews') or {}
-    unknown = {'state': 'unknown', 'refresh_code_review': None,
-               'reason': 'NATIVE_REVIEW_INPUTS_UNAVAILABLE'}
-    if not any(key != '_contract' and isinstance(run, dict) for key, run in records.items()):
-        return unknown
-    try:
-        current = review_inputs(repo, work, code_snapshot)
-        layers = active_layers(repo, work)
-        if not layers or any(not (records.get(layer) or {}).get('inputs') for layer in layers):
-            return unknown
-        affected, fields = [], set()
-        for layer in layers:
-            before = records[layer]['inputs']
-            changed = {key for key in set(before) | set(current)
-                       if key != 'code_snapshot' and before.get(key) != current.get(key)}
-            if changed:
-                affected.append(layer)
-                fields.update(changed)
-        if fields:
-            return {'state': 'input_stale', 'refresh_code_review': True,
-                    'reason': 'NATIVE_REVIEW_STALE', 'changed_inputs': sorted(fields)[:20],
-                    'affected_layers': affected[:20], 'affected_layers_total': len(affected)}
-        integrity = review_integrity(repo, work, inputs=current)
-        if integrity['ready']:
-            return {'state': 'current', 'refresh_code_review': False}
-        if integrity.get('stale_kind') == 'repair_evidence':
-            return {'state': 'repair_evidence_stale', 'refresh_code_review': False,
-                    'reason': integrity['reason'], 'layer': integrity.get('layer')}
-        if integrity.get('changed_inputs'):
-            return {'state': 'input_stale', 'refresh_code_review': True,
-                    'reason': integrity['reason'], 'changed_inputs': integrity['changed_inputs'][:20],
-                    'affected_layers': integrity.get('affected_layers', [])[:20]}
-        return {**unknown, 'reason': integrity.get('reason') or unknown['reason']}
-    except (ValueError, OSError, RuntimeError, KeyError):
-        return unknown
+    """Review freshness and retries belong to SDD, not receipt validation."""
+    return {'state': 'informational', 'refresh_code_review': False,
+            'review_policy': 'coordinator-records-v1'}
 
 
 def explain_receipt(repo, work, reports, *, binding=None):
@@ -282,15 +239,6 @@ def explain_receipt(repo, work, reports, *, binding=None):
     if blocker:
         return result('failed_or_unresolved', blocker)
     differences = changed(selected.get('domains') or {}, material)
-    if 'product' in differences['changed_domains']:
-        from scripts.review_report_registry import registered_outputs
-        before, after = (selected.get('domains') or {}).get('product', {}), material.get('product', {})
-        product_paths = {path for path in set(before) | set(after) if before.get(path) != after.get(path)}
-        boundary_paths = sorted((set(before) - set(after)) & registered_outputs(repo, work))
-        if boundary_paths:
-            differences.update(output_boundary_changed=True, output_boundary_paths=boundary_paths[:20],
-                               output_boundary_paths_total=len(boundary_paths),
-                               output_boundary_only=product_paths == set(boundary_paths))
     changed_inputs = sorted(key for key in set(selected.get('inputs') or {}) | set(current)
                             if (selected.get('inputs') or {}).get(key) != current.get(key))
     if differences['changed_domains'] or changed_inputs:
@@ -362,10 +310,21 @@ def command(args):
         except ValueError as exc:
             if not hasattr(exc, 'admitted_commands'):
                 raise
+            from scripts.review_guidance import launcher_argv
+            candidates = []
+            for candidate in exc.admitted_commands:
+                try:
+                    validate_command(work, candidate, repo)
+                except (ValueError, OSError, RuntimeError):
+                    continue
+                candidates.append({'argv': launcher_argv() + ['lifecycle', 'execute',
+                    '--work', work['id'], '--command', candidate, '--report', args.report],
+                    'purpose': 'Capture this existing check if it covers the required duty; keep runner outputs in their original directories.'})
             print(json.dumps({'ok': False, 'error': str(exc),
                               'admitted_commands': exc.admitted_commands,
                               'admitted_commands_total': exc.admitted_commands_total,
-                              'next': 'Reuse an admitted check with the requested output path. Declare a new command only when a different check is actually required.'}))
+                              'next_commands': candidates,
+                              'next': 'Reuse a current receipt or select an existing admitted check below. Keep environment setup in the project verification wrapper; declare a new command only for a different check.'}))
             return 2
         path = provider_artifact(repo, args.report, provider_output_dirs(work['sdd']['provider'], repo))
         if path.suffix.lower() not in {'.md', '.txt', '.log', '.json', '.yaml', '.yml'} or not path.parent.is_dir():

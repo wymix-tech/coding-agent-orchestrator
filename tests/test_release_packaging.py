@@ -30,7 +30,10 @@ class ReleasePackagingTests(unittest.TestCase):
                                  "templates/pi-reviewer.md", "hosts/pi/coding-orchestrator.ts"} <= relative)
                 self.assertFalse(any(p.startswith(("tools/", "tests/", "docs/")) for p in relative))
                 self.assertNotIn("scripts/build_release.py", relative)
-                self.assertNotIn("release-manifest.txt", relative)
+                self.assertIn("release-manifest.txt", relative)
+                self.assertTrue({"scripts/orchestration_policy.py", "scripts/runtime_conflicts.py",
+                                 "scripts/native_evidence_mapping.py", "scripts/derived_evidence.py",
+                                 "protocol/sdd-review-result.schema.json", "references/orchestration-policy.md"} <= relative)
                 for path in archives:
                     self.assertEqual(Path(directory), path.parent)
                     self.assertTrue(path.is_file())

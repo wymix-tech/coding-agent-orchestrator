@@ -84,21 +84,36 @@ def preview(repo, target_id):
         blockers.append('REQUIREMENT_CHANGED_REANCHOR_REQUIRED')
     active_children = []
     if source:
+        from scripts.orchestration_policy import enabled as provider_owned
         from scripts.recovery_plan import plan as recovery_plan
         if recovery_plan(repo, source).get('unresolved_runs'):
             blockers.append('SOURCE_RUN_UNRESOLVED')
         # In-flight host effects are observations, not controllable processes.
         from scripts.host_effects import effects
         unresolved_effects = effects(repo, source['id'], pending_only=True)
-        if unresolved_effects:
+        if unresolved_effects and not provider_owned(source):
             blockers.append('SOURCE_HOST_EFFECT_UNRESOLVED')
         from scripts.cao_sessions import list_sessions
         active_children = [{k: row.get(k) for k in ('id', 'host', 'host_session_id', 'parent_session_id', 'last_event_at')} for row in list_sessions(repo)
                            if row.get('kind') == 'subagent' and row.get('status') == 'active' and row.get('work_item_id') == source['id']]
-        if active_children:
+        if active_children and not provider_owned(source):
             blockers.append('SOURCE_CHILD_SESSION_UNRESOLVED')
+        if provider_owned(source):
+            from scripts.runtime_conflicts import state as conflict_state
+            actual = conflict_state(repo, source, operation='activate')
+            if not actual['ready'] and not any(name in blockers for name in ('SOURCE_RUN_UNRESOLVED', 'SOURCE_HOST_EFFECT_UNRESOLVED')):
+                blockers.append('SOURCE_HOST_EFFECT_UNRESOLVED')
+            unresolved_effects = actual['conflicts']
     else:
         unresolved_effects = []
+    from scripts.orchestration_policy import enabled as provider_owned
+    if provider_owned(target):
+        from scripts.runtime_conflicts import state as conflict_state
+        actual = conflict_state(repo, target, operation='activate')
+        if not actual['ready']:
+            if not blockers:
+                blockers.append('RUNTIME_WRITE_CONFLICT')
+            unresolved_effects = actual['conflicts']
     return {'source': source, 'target': target, 'recovery': recovery,
             'active_children': active_children, 'unresolved_effects': unresolved_effects, 'blockers': blockers, 'ready': not blockers, 'pending_operations': pending(repo)}
 

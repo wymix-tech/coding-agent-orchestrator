@@ -39,7 +39,7 @@ def read_work(repo, wid=None):
 
 def plan(repo, work):
     from scripts.cao_sessions import latest_handoff
-    from scripts.continuity_view import snapshot, view
+    from scripts.continuity_view import snapshot, view, page
     from scripts.runtime_queries import runs
     from scripts.project_verification import project_prerequisite
     handoff = latest_handoff(repo, work['id'])
@@ -48,7 +48,8 @@ def plan(repo, work):
         if old_work != work['id']:
             raise ValueError('HANDOFF_WORK_MISMATCH')
     old = (handoff or {}).get('continuity') or {}
-    changed = [key for key in current if key != 'capture_limits' and old and old.get(key) != current[key]]
+    diagnostic_keys = {'capture_limits', 'uncertain_calls', 'unresolved_runs'}
+    changed = [key for key in current if key not in diagnostic_keys and old and old.get(key) != current[key]]
     unresolved = []
     for row in runs(repo, work):
         if row['recovery_status'] not in {'complete', 'projection_missing', 'superseded'}:
@@ -57,6 +58,9 @@ def plan(repo, work):
         if row.get('status') in {'running', 'unknown'}:
             unresolved.append({'run_id': row['id'], 'kind': 'provider_transition', 'recovery_status': 'outcome_unknown',
                                'next': 'Inspect external effects, then use cao sdd transition resolve --work ' + work['id'] + ' --operation ' + row['id'] + ' --outcome applied|not-applied --evidence <inspection-file> --reason <diagnosis>.'})
+    from scripts.orchestration_policy import enabled as provider_owned
+    if provider_owned(work):
+        unresolved.extend(current.get('uncertain_calls', []))
     native = {}
     try:
         from scripts.cao_plans import provider_verification_plan_state
@@ -72,9 +76,12 @@ def plan(repo, work):
     next_action = ('Inspect unresolved runs; never replay unknown side effects.' if unresolved else
                    'Review changed inputs and refresh affected native evidence.' if changed else
                    'Continue original native workflow from the recorded unit; preserve current Work.')
+    continuity = view(work, handoff)
+    continuity['uncertain_calls'] = page(current.get('uncertain_calls', []))
+    continuity['uncertainty_basis'] = 'current-observation'
     return {'work_id': work['id'], 'status': work['status'], 'check_only': True,
             'ready': work['status'] in {'active', 'suspended', 'todo'} and not unresolved and not changed,
-            'continuity': view(work, handoff), 'current': current, 'changed_domains': changed,
+            'continuity': continuity, 'current': current, 'changed_domains': changed,
             'native_progress': native, 'unresolved_runs': unresolved, 'evidence_changes': diagnostics,
             'next': next_action, 'historical': work['status'] == 'completed'}
 
@@ -104,7 +111,8 @@ def accept(repo, work, handoff_id, host, session_id):
     report = plan(repo, work)
     record = {'schema_version': 1, 'handoff_id': handoff_id, 'work_id': work['id'],
               'session_id': session['id'], 'state_revision': work.get('state_revision'),
-              'generation': work.get('execution_generation'), 'recovery': report}
+              'generation': work.get('execution_generation'), 'recovery': report,
+              'request_binding': deepcopy(work.get('request_binding'))}
     identity = 'accept-' + digest(record)[:24]
     write_record(safe_path(repo, work['id'], 'handoff-acceptance', identity + '.json'), record)
     return {'id': identity, 'record': record, 'note': 'Reception observation only; no completion authority.'}

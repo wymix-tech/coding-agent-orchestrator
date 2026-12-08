@@ -308,9 +308,6 @@ def _prepare_verification(args: argparse.Namespace):
     if not plan_state["ready"]:
         print(json.dumps(record_denial(repo, work, "verify", {"ok": False, "error": str(plan_state["reason"]).split(":", 1)[0],
                           "verification_plan": plan_state, "next": plan_state["next"]}), ensure_ascii=False, indent=2)); return 2
-    review = native_review_state(repo, work, code_snapshot)
-    if not review["ready"]:
-        print(json.dumps(record_denial(repo, work, "verify", {"ok": False, "error": review["reason"], "native_review": review, "next": review.get("next")}), ensure_ascii=False)); return 2
     planning = planning_state(repo, work)
     if not planning['ready']:
         print(json.dumps(record_denial(repo, work, "verify", {'ok': False, 'error': planning['reason'].split(':', 1)[0], **planning}))); return 2

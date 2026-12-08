@@ -43,6 +43,11 @@ def snapshot(repo, work):
         observed_units, unit_error = [], str(exc)
     from scripts.runtime_queries import runs
     unresolved = [r for r in runs(repo, work) if r['recovery_status'] not in {'complete', 'projection_missing', 'superseded'}]
+    from scripts.orchestration_policy import enabled as provider_owned
+    uncertain = []
+    if provider_owned(work):
+        from scripts.runtime_conflicts import state
+        uncertain = state(repo, work, operation='activate')['conflicts']
     from scripts.evidence_domains import capture
     try:
         domains = capture(repo, work)
@@ -53,7 +58,7 @@ def snapshot(repo, work):
     skills = {r['name']: sha256_file(repo_file(repo, r['rel_path'])) for r in provider_native_skills(repo, sdd.get('provider'))}
     if code_snapshot(repo) != product:
         raise ValueError('HANDOFF_INPUT_CHANGED_DURING_CAPTURE')
-    return {'capture_complete': not domain_error and not unit_error, 'current_unit': (work.get('resume') or {}).get('current_unit'), 'read_before_resume': (work.get('resume') or {}).get('read_before_resume', []), 'evidence_domains': domains, 'domain_error': domain_error, 'provider_skills': skills, 'native_units': observed_units, 'native_unit_error': unit_error, 'unresolved_runs': unresolved, 'product_snapshot': product, 'product_files': product_files, 'requirement': requirement, 'observed_requirement_sha256': actual,
+    return {'capture_complete': not domain_error and not unit_error, 'uncertain_calls': uncertain, 'current_unit': (work.get('resume') or {}).get('current_unit'), 'read_before_resume': (work.get('resume') or {}).get('read_before_resume', []), 'evidence_domains': domains, 'domain_error': domain_error, 'provider_skills': skills, 'native_units': observed_units, 'native_unit_error': unit_error, 'unresolved_runs': unresolved, 'product_snapshot': product, 'product_files': product_files, 'requirement': requirement, 'observed_requirement_sha256': actual,
             'project_binding': deepcopy(work.get('project_binding')),
             'native': {key: deepcopy(sdd.get(key)) for key in
                        ('provider', 'native_ref', 'route_decision', 'plan_scope', 'native_state',
@@ -63,10 +68,22 @@ def snapshot(repo, work):
                               'Git HEAD is a location, not proof of product contents or process termination.']}
 
 
-def view(work, handoff=None):
+def view(work, handoff=None, *, repo=None):
     resume = work.get('resume') or {}
     from scripts.coordination_items import active_pending
     old = (handoff or {}).get('continuity') or {}
+    uncertain = page(old.get('uncertain_calls', []))
+    uncertainty_basis = 'historical-handoff'
+    if repo is not None:
+        from scripts.orchestration_policy import enabled as provider_owned
+        if provider_owned(work):
+            try:
+                from scripts.runtime_conflicts import state
+                uncertain = page(state(repo, work, operation='activate')['conflicts'])
+                uncertainty_basis = 'current-observation'
+            except (ValueError, OSError, RuntimeError):
+                uncertain = {'items': [], 'total': None, 'diagnostic': 'Current runtime observation unavailable; inspect before starting another writer.'}
+                uncertainty_basis = 'unavailable'
     differences = []
     if handoff:
         if old and old.get('requirement') != work.get('requirement'):
@@ -75,7 +92,17 @@ def view(work, handoff=None):
             differences.append('execution_generation_changed')
         if not old:
             differences.append('legacy_handoff_missing_source_snapshot')
+    completed = work.get('status') == 'completed'
     return {'work_id': work['id'], 'state_revision': work.get('state_revision'),
+            'status': work.get('status'),
+            'completed_at': work.get('completed_at'),
+            'completion_result': deepcopy(work.get('completion_result')),
+            'summary': ('Work item is completed. Completion records are historical; use explicit reopen for further changes.'
+                        if completed else resume.get('summary')),
+            'pause': deepcopy(work.get('pause')),
+            'next_native_action': ({'command': 'none', 'reason': 'Work item is completed.'} if completed
+                                   else resume.get('next_native_action') or (work.get('execution') or {}).get('next_action')),
+            'uncertain_calls': uncertain, 'uncertainty_basis': uncertainty_basis,
             'execution_generation': work.get('execution_generation', 0),
             'current_unit': resume.get('current_unit'), 'read_before_resume': resume.get('read_before_resume', []),
             'coordination_items': page([r for r in resume.get('items', []) if r.get('status') == 'open']),

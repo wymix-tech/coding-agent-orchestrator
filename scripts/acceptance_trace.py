@@ -80,6 +80,21 @@ def criteria(repo, work, catalog=False):
             continue
         if not binding or path != binding['criteria']['path']:
             result += source_items(repo, path, catalog=catalog)
+    # A native rewrite is an observation, not permission to drop previously
+    # observed scope. Reuse the existing source identity and explicit `covers`
+    # mapping so the provider can explain revisions without restoring bad prose.
+    from scripts.orchestration_policy import enabled
+    if enabled(work):
+        for path, scope in (sdd.get('spec_task_scope') or {}).items():
+            descriptions = set(scope.get('descriptions', []))
+            for revision in scope.get('revisions', []):
+                descriptions.update(revision.get('prior', []))
+                descriptions.update(revision.get('current', []))
+            for description in sorted(descriptions):
+                result.append({'id': 'src-' + digest({'path': path, 'text': description})[:24],
+                               'source': path, 'description': description, 'kind': 'requirement',
+                               'category': 'requirement', 'line': None, 'classification': 'structural',
+                               'requires_acceptance': True})
     for item in result:
         canonical = item['source']
         for move in reversed(sdd.get('archive_relocations', [])):

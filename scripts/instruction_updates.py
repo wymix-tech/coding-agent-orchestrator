@@ -9,6 +9,12 @@ import uuid
 
 BEGIN = "<!-- CAO:BEGIN v2 -->"
 END = "<!-- CAO:END -->"
+EARLY_LOCAL_REVIEW_NOTE = (
+    'Use this project’s `.agents/skills/coding-agent-orchestrator/cao` launcher. '
+    'Never register or execute a CAO development checkout for this project. '
+    'SDD reviews are Host-owned: the main session announces metadata and records results; '
+    'CAO does not gate reviewer agents, prompts, models, patches or completion.'
+)
 # Exact normalized standalone templates shipped at main 18e07a7. Custom edits do
 # not match, so they cannot be mistaken for replaceable generated instructions.
 LEGACY_HASHES = {
@@ -51,7 +57,16 @@ def update_instructions(repo: Path, rendered: dict[str, str], apply: bool = Fals
             desired = incoming
         elif text.count(BEGIN) == 1 and text.count(END) == 1 and text.index(BEGIN) < text.index(END):
             start, end = text.index(BEGIN), text.index(END) + len(END)
-            desired = text[:start] + incoming.rstrip("\n") + text[end:]
+            suffix = text[end:]
+            # One unreleased template placed this exact generated paragraph
+            # outside its marker. Migrate only that known adjacent paragraph.
+            old_note = '\n\n' + EARLY_LOCAL_REVIEW_NOTE
+            while suffix.startswith(old_note):
+                remainder = suffix[len(old_note):]
+                if remainder not in {'', '\n'} and not remainder.startswith('\n\n'):
+                    break  # An edited paragraph belongs to the user.
+                suffix = remainder
+            desired = text[:start] + incoming.rstrip("\n") + suffix
         else:
             results.append({"file": name, "status": "preserved_custom",
                             "instruction": "Manually replace only the old CAO section using the installed template; retain project custom rules."})

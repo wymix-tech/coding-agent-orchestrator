@@ -328,6 +328,10 @@ def shell_write_operands(tokens: list[str]) -> list[str]:
         return outputs
     if tokens[0] == "git": return outputs + git_output_targets(tokens)
     if tokens[0] == "sed": return outputs + sed_effect(tokens)[1]
+    if tokens[0] not in {"rm", "mv", "touch", "mkdir", "rmdir", "tee"}:
+        # Executable inputs and quoted argv data are not write destinations.
+        # Unknown programs still carry unknown effect coverage below.
+        return outputs
     return outputs + operands
 
 
@@ -544,6 +548,7 @@ def native_intake_shell(repo: Path, raw: dict[str, Any]) -> bool:
 
 
 MUTATING_TOOLS = {"write", "edit", "apply_patch", "str_replace", "strreplace", "insert", "delete", "mv", "move", "write_file", "create_file", "patch"}
+FILE_EDIT_TOOLS = MUTATING_TOOLS - {"delete", "mv", "move"}
 
 
 # `command`/`cmd` are deliberately absent: shell calls are judged by
@@ -860,9 +865,9 @@ def cao_control_arguments(tokens, cwd=None):
     from scripts.cli_output import strip_output_flags
     command_tokens = strip_output_flags(command_tokens)
     safe_control_commands = {
-        "init", "bootstrap", "sdd", "start", "path", "list", "status", "next", "resume",
+        "init", "bootstrap", "sdd", "start", "request", "path", "list", "status", "next", "resume",
         "checkpoint", "decision", "block", "unblock", "handoff", "sessions", "verify", "done",
-        "switch", "amend", "diagnose", "delegation", "lifecycle", "evidence", "conformance", "knowledge", "project", "acceptance", "runtime", "context", "artifact", "host", "host-event", "requirement", "language", "gate", "reopen", "verification", "instructions",
+        "switch", "amend", "diagnose", "delegation", "lifecycle", "orchestration", "evidence", "conformance", "knowledge", "project", "acceptance", "runtime", "context", "artifact", "host", "host-event", "requirement", "language", "gate", "reopen", "verification", "instructions",
     }
     if command_tokens and (command_tokens[0] in safe_control_commands or command_tokens in (["--help"], ["-h"])):
         return command_tokens

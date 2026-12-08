@@ -6,6 +6,7 @@ branches on language or assumes all products have a package name or compiler.
 import json
 import keyword
 import re
+from xml.sax.saxutils import escape
 
 JAVA_KEYWORDS = set('abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while true false null _'.split())
 RUST_KEYWORDS = set('as break const continue crate else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while async await dyn abstract become box do final macro override priv typeof unsized virtual yield try'.split())
@@ -45,7 +46,16 @@ def describe(rule=None, *, framework=None):
     result = {'id': rule, 'version': 1, **RULES[rule]}
     from scripts.setup_frameworks import spring_boot
     if rule in {'java-maven', 'java-gradle'}:
-        result['field_guidance'] = {'junit_version': 'Enter an exact JUnit release (major.minor.patch); for Spring Boot choose 5 to use its BOM-managed JUnit 5 generation.'}
+        result['field_guidance'] = {
+            'name': ('Maven display name, for example 企业 OA 系统; printable Unicode and internal spaces are allowed, '
+                     'with no surrounding whitespace. This is separate from artifact_id and namespace.'
+                     if rule == 'java-maven' else
+                     'Gradle project identifier: ASCII letters/digits, dots, underscores or hyphens, starting with a letter/digit; '
+                     'use a technical name such as oa-system, not a translated display title.'),
+            'group_id': 'Technical group identifier: ASCII letters/digits, dots, underscores or hyphens, starting with a letter/digit.',
+            'artifact_id': 'Maven artifact identifier: ASCII letters/digits, dots, underscores or hyphens, starting with a letter/digit; for example oa-system.',
+            'namespace': 'Java package name: dot-separated ASCII identifiers, no spaces, slashes or Java keywords; for example com.example.oa.',
+            'junit_version': 'Enter an exact JUnit release (major.minor.patch); for Spring Boot choose 5 to use its BOM-managed JUnit 5 generation.'}
         if spring_boot(framework):
             result['fields'] = [*result['fields'], 'framework_version']
             result['capabilities'] = ['build', 'load', 'test']
@@ -61,7 +71,8 @@ def validate_identity(rule, identity, *, partial=False, framework=None):
         raise ValueError('PROJECT_IDENTITY_FIELD_INVALID')
     for field in identity if partial else spec['fields']:
         value = identity.get(field)
-        if not isinstance(value, str) or not value or any(c in value for c in '\x00\n\r\\'):
+        display_name = field == 'name' and rule == 'java-maven'
+        if not isinstance(value, str) or not value or any(c in value for c in ('\x00\n\r' if display_name else '\x00\n\r\\')):
             raise ValueError('PROJECT_IDENTITY_REQUIRED: ' + field)
         if field in {'framework_version', 'junit_version'}:
             from scripts.setup_frameworks import release, spring_boot
@@ -81,6 +92,9 @@ def validate_identity(rule, identity, *, partial=False, framework=None):
         elif field == 'module_path':
             if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9./_~-]*', value) or any(p in {'', '.', '..'} for p in value.split('/')):
                 raise ValueError('PROJECT_IDENTITY_INVALID: module_path')
+        elif field == 'name' and rule == 'java-maven':
+            if value != value.strip() or not value.isprintable():
+                raise ValueError('PROJECT_IDENTITY_INVALID: name')
         elif field == 'name' and rule in {'node-test', 'typescript-node'}:
             if len(value) > 214 or not re.fullmatch(r'(?:@[a-z0-9_-]+/)?[a-z0-9][a-z0-9._-]*', value):
                 raise ValueError('PROJECT_IDENTITY_INVALID: npm name')
@@ -146,7 +160,7 @@ def scaffold(rule, identity, *, framework=None):
         put('src/main/java/' + path + '/Baseline.java', 'package ' + ns + ';\npublic final class Baseline {\n public static boolean ready() { return true; }\n}\n', 'entry')
         put('src/test/java/' + path + '/BaselineTest.java', 'package ' + ns + ';\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\nclass BaselineTest {\n @Test void loads() { assertTrue(Baseline.ready()); org.junit.jupiter.api.Assertions.assertEquals("' + java + '", System.getProperty("java.specification.version").replaceFirst("^1[.]", ""), "Run tests with the selected JDK"); }\n}\n', 'test')
         if rule == 'java-maven':
-            put('pom.xml', '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>\n<groupId>' + i['group_id'] + '</groupId><artifactId>' + i['artifact_id'] + '</artifactId><version>0.1.0</version>\n<properties><maven.compiler.release>' + java + '</maven.compiler.release></properties>\n<dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>' + junit + '</version><scope>test</scope></dependency></dependencies>\n<build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version><configuration><failIfNoTests>true</failIfNoTests></configuration></plugin></plugins></build></project>\n', 'manifest')
+            put('pom.xml', '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>\n<groupId>' + i['group_id'] + '</groupId><artifactId>' + i['artifact_id'] + '</artifactId><version>0.1.0</version>\n<name>' + escape(i['name']) + '</name>\n<properties><maven.compiler.release>' + java + '</maven.compiler.release></properties>\n<dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>' + junit + '</version><scope>test</scope></dependency></dependencies>\n<build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version><configuration><failIfNoTests>true</failIfNoTests></configuration></plugin></plugins></build></project>\n', 'manifest')
             check('build', 'mvn -B compile', 'build')
             check('test', 'mvn -B test', 'test')
             outputs = ['target/']

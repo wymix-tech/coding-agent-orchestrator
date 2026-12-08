@@ -151,6 +151,16 @@ class LiveWorkNavigation(unittest.TestCase):
         t.run_cli('reopen', '--reanchor', '--reason', 'User reviewed')
         self.assertTrue(cao.verification_baseline_state(t.repo, t.work())['ready'])
 
+    def test_context_refresh_cannot_approve_baseline(self):
+        t = self.case
+        self.change_baseline()
+        t.hook('prompt_submit', prompt='Show current baseline')
+        self.assertEqual('pending', t.work()['verification_review']['status'])
+        t.hook('prompt_submit', prompt='批准验证基线', prompt_is_context=True)
+        self.assertEqual('pending', t.work()['verification_review']['status'])
+        t.hook('prompt_submit', prompt='批准验证基线')
+        self.assertEqual('approved', t.work()['verification_review']['status'])
+
     def test_replaced_baseline_does_not_accept_old_question(self):
         t = self.case
         self.change_baseline()

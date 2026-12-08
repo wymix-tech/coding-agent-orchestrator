@@ -41,7 +41,7 @@ def main():
         base = Path(td)
         modules = ("import json, importlib, pkgutil; import scripts; "
                    "[importlib.import_module(item.name) for item in pkgutil.iter_modules(scripts.__path__, 'scripts.') if item.name.startswith('scripts.cao_')]; "
-                   "from scripts import continuity_view, recovery_plan, work_operations, implementation_evidence, evidence_archive, native_units, runtime_finalize, host_continuity, effect_resolution, requirement_amend, deferred_work, coordination_items, cao, state_store, completion_policy, path_guard, verification_runner, verification_setup, windows_supervisor, dashboard, light_spec_policy, sdd_acceptance_runtime, sdd_acceptance_commands, native_route, native_progress, route_inputs, route_input_commands, conformance, project_knowledge, knowledge_commands, review_dispatch, review_diagnostics, spec_intent, project_setup, setup_identity, setup_rules, native_contracts, native_metadata, preparation_result, review_changes, review_observation, route_repair, verification_probe, identity_interview, project_baseline; "
+                   "from scripts import orchestration_policy, runtime_conflicts, checkpoint_records, json_inputs, native_evidence_mapping, derived_evidence, continuity_view, recovery_plan, work_operations, implementation_evidence, evidence_archive, native_units, runtime_finalize, host_continuity, effect_resolution, requirement_amend, deferred_work, coordination_items, cao, state_store, completion_policy, path_guard, verification_runner, verification_setup, windows_supervisor, dashboard, light_spec_policy, sdd_acceptance_runtime, sdd_acceptance_commands, native_route, native_progress, route_inputs, route_input_commands, conformance, project_knowledge, knowledge_commands, review_dispatch, review_diagnostics, spec_intent, project_setup, setup_identity, setup_rules, native_contracts, native_metadata, preparation_result, review_changes, review_observation, route_repair, verification_probe, identity_interview, project_baseline; "
                    "root=cao.package_root_dir(); "
                    "from scripts.skill_guidance import STAGE_FILES, PROVIDER_FILES, CONTRACT_FILES; "
                    "assert all((root/p).is_file() for p in {*STAGE_FILES.values(), *PROVIDER_FILES.values(), *CONTRACT_FILES.values()}); "
@@ -86,12 +86,12 @@ def main():
             assert setup_cli('verification', 'check', '--work', work['id'])['status'] == 'passed'
             setup_cli('path', 'assess', '--profile', 'light', '--reason', 'Installed native evidence fixture')
             setup_cli('sdd', 'spec', 'bind', '--spec', 'openspec/feature.md', '--criteria-section', 'Acceptance')
-            report = repo / 'openspec/native-completion.md'
-            # Actual local fixture tests, not a real model/provider execution.
-            check = subprocess.run([args.python, '-m', 'unittest', 'discover', '-s', 'tests'],
-                                   cwd=repo, env=env, capture_output=True, text=True, timeout=30)
-            assert check.returncode == 0, check.stderr
-            report.write_text('# Native fixture result\n\n' + check.stdout + check.stderr)
+            # Capture actual local fixture execution through the installed CLI;
+            # prose output from an unobserved subprocess is not a receipt.
+            baseline = json.loads((repo / '.orchestrator/config.json').read_text())['verification']['scripts']
+            native_command = next(item['command'] for item in baseline if 'tests' in item.get('gates', []))
+            setup_cli('lifecycle', 'execute', '--command', native_command,
+                '--report', 'openspec/native-completion.md')
             setup_cli('lifecycle', 'bind', '--report', 'openspec/native-completion.md')
             setup_cli('conformance', 'check')
             setup_cli('verify')

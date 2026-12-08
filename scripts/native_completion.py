@@ -58,4 +58,4 @@ def state(repo, work):
                     'next': 'Finish and record the actual native workflow and all outputs using cao sdd workflow complete.'}
     return {'ready': True, 'state': 'completed', 'owner': provider, 'observed': observation,
             'basis': 'associated_native_scope_and_workflow',
-            'note': 'Conformance still requires a recognized native completion/test report and native review provenance.'}
+            'note': 'Conformance still requires a recognized native completion/test report. Review records are informational.'}

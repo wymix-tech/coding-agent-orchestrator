@@ -111,70 +111,8 @@ def dispatch_review_next(records, layers, inputs):
 
 
 def review_integrity(repo, work, snapshot=None, inputs=None):
-    """Read shared round/evidence facts without requiring completed reviewers to live."""
-    records = (work.get('sdd') or {}).get('native_reviews') or {}
-    layers = active_layers(repo, work)
-    models = {records[layer].get('model') for layer in layers if records.get(layer)}
-    expected = (records.get('_contract') or {}).get('model')
-    if len(models) > 1 or (expected and models and models != {expected}):
-        return {'ready': False, 'reason': 'NATIVE_REVIEW_MODEL_MISMATCH'}
-    from scripts.cao_snapshot import code_snapshot
-    for layer in layers:
-        run = records.get(layer) or {}
-        if run.get('context_package'):
-            try:
-                from scripts.review_packages import policy
-                policy(repo, run, check_claims=run.get('status') == 'running')
-            except (ValueError, OSError, RuntimeError, KeyError) as exc:
-                return {'ready': False, 'reason': str(exc).split(':')[0], 'layer': layer}
-        if not run.get('input_manifest'):
-            continue
-        ref = run['input_manifest']
-        try:
-            valid_manifest = digest(json.loads(repo_file(repo, ref['path']).read_text())) == ref['content_sha256']
-        except (ValueError, OSError, RuntimeError):
-            valid_manifest = False
-        if not valid_manifest:
-            return {'ready': False, 'reason': 'NATIVE_REVIEW_INPUT_MANIFEST_STALE', 'layer': layer, 'file': ref['path']}
-    current = inputs if inputs is not None else (review_inputs(repo, work, snapshot or code_snapshot)
-                                                if any(records.get(layer) for layer in layers) else {})
-    for layer in layers:
-        run = records.get(layer) or {}
-        if not run:
-            continue
-        if run.get('status') not in {'running', 'classified', 'passed'}:
-            return {'ready': False, 'reason': 'NATIVE_REVIEW_RESTART_REQUIRED', 'layer': layer, 'field': 'status'}
-        # Classified evidence deliberately keeps the original pre-patch snapshot.
-        changed = [key for key, value in current.items() if run.get('inputs', {}).get(key) != value
-                   and (key != 'code_snapshot' or run.get('status') != 'classified')]
-        if changed:
-            affected = [name for name in layers if records.get(name) and any(
-                records[name].get('inputs', {}).get(key) != value and (key != 'code_snapshot' or records[name].get('status') != 'classified')
-                for key, value in current.items())]
-            return {'ready': False, 'reason': 'NATIVE_REVIEW_STALE', 'layer': layer, 'field': 'inputs',
-                    'changed_inputs': sorted(changed), 'affected_layers': affected,
-                    'still_valid_layers': [name for name in layers if records.get(name) and name not in affected]}
-        if run.get('status') in {'classified', 'passed'}:
-            try:
-                validate_reviewer(run, {'reviewer': run.get('reviewer')})
-            except ValueError:
-                return {'ready': False, 'reason': 'NATIVE_REVIEW_EXECUTION_UNBOUND', 'layer': layer}
-        hashes = run.get('evidence_hashes') if run.get('status') == 'passed' else run.get('triage_hashes')
-        if run.get('status') in {'classified', 'passed'} and not hashes:
-            return {'ready': False, 'reason': 'NATIVE_REVIEW_STALE', 'layer': layer, 'field': 'evidence_hashes'}
-        for name, sha in (hashes or {}).items():
-            try:
-                valid = hashlib.sha256(repo_file(repo, name).read_bytes()).hexdigest() == sha
-            except (OSError, ValueError, RuntimeError):
-                valid = False
-            if not valid:
-                repair_only = run.get('status') == 'passed' and name not in (run.get('triage_hashes') or {})
-                return {'ready': False, 'reason': 'NATIVE_REVIEW_TRIAGE_STALE' if run.get('status') == 'classified' else 'NATIVE_REVIEW_STALE',
-                        'layer': layer, 'file': name,
-                        **({'stale_kind': 'repair_evidence', 'next':
-                            'Preserve the reviewer and frozen classification. Run `cao sdd review resolution-draft --layer ' + layer +
-                            ' --refresh`, repair the named evidence reference, and submit the complete report using its route command. Do not restart code review for report repair.'} if repair_only else {})}
-    return {'ready': True}
+    """Legacy review evidence is historical and has no gate authority."""
+    return {'ready': True, 'state': 'informational', 'review_policy': 'coordinator-records-v1'}
 
 
 def require_repair_integrity(repo, work, snapshot):
@@ -304,34 +242,9 @@ def review_inputs(repo, work, code_snapshot):
 
 
 def review_state(repo, work, code_snapshot):
-    try:
-        if not review_source(repo, work):
-            return {'ready': True, 'state': 'not_applicable'}
-        implementation = implementation_state(repo, work)
-        if not implementation['ready']:
-            return implementation
-        from scripts.review_progress import review_progress
-        progress = review_progress(repo, work, snapshot=code_snapshot)
-        shared = {'review_phase': progress['phase'], 'progress_reason': progress['reason'],
-                  'preserve_review': progress['preserve_review'], 'blocking_details': progress['blocking_details'],
-                  'review_progress': progress}
-        if progress['phase'] == 'recovery_required':
-            from scripts.review_guidance import recovery_instruction
-            return {**progress['blocking_details'], **shared, 'ready': False, 'state': 'stale',
-                    'reason': progress['reason'], 'next': recovery_instruction(progress)}
-        inputs = review_inputs(repo, work, code_snapshot)
-        next_step = review_next(repo, work, inputs)
-        if progress['phase'] == 'loopback_required':
-            return {**shared, 'ready': False, 'state': 'blocked', 'reason': 'NATIVE_REVIEW_LOOPBACK_REQUIRED', 'next': next_step}
-        if not progress['ready']:
-            return {**shared, 'ready': False, 'state': 'pending', 'reason': 'NATIVE_REVIEW_REQUIRED',
-                    'legacy_reason': 'NATIVE_REVIEW_REQUIRED', 'next': next_step}
-        records = (work.get('sdd') or {}).get('native_reviews') or {}
-        layers = active_layers(repo, work)
-        return {**shared, 'ready': True, 'state': 'recorded', 'run_id': records[layers[-1]]['id'],
-                'note': 'Independent-review evidence is recorded; this is not proof of semantic correctness.'}
-    except (OSError, ValueError, KeyError, RuntimeError) as exc:
-        return {'ready': False, 'state': 'blocked', 'reason': str(exc), 'next': 'Restore/review the native SPEC and review evidence; rerun the native reviewer.'}
+    """SDD owns conclusions; CAO records never certify a passed review."""
+    from scripts.sdd_review_records import status
+    return {'ready': True, 'state': 'informational', **status(repo, work)}
 
 
 def dispatch(work):
@@ -357,6 +270,9 @@ def implementation_contract(repo, work):
 
 
 def implementation_state(repo, work):
+    from scripts.orchestration_policy import enabled
+    if enabled(work):
+        return {"ready": True, "state": "informational", "owner": "provider"}
     try:
         contract = implementation_contract(repo, work)
     except (ValueError, OSError, RuntimeError) as exc:
@@ -397,13 +313,9 @@ def planning_state(repo, work):
                 audit = provider_artifact(repo, path.parent / '.memlog.md', bmad_output_dirs(repo))
                 if not audit.is_file() or not audit.read_text().strip():
                     raise ValueError('NATIVE_PLANNING_AUDIT_REQUIRED: ' + artifact['path'])
-            if role == 'architecture' and (work.get('path_assessment') or {}).get('profile') == 'comprehensive' and 'reviewer-gate' in rules:
-                reviews = list((path.parent / 'reviews').glob('review-*.md'))
-                if not reviews or any(not p.read_text().strip() for p in reviews):
-                    raise ValueError('NATIVE_PLANNING_REVIEW_REQUIRED: ' + artifact['path'])
         return {'ready': True}
     except (ValueError, OSError, RuntimeError) as exc:
-        return {'ready': False, 'reason': str(exc), 'next': 'Finish the installed native planning Finalize/audit/reviewer steps; Fast path does not certify completion. Preserve actual evidence, then retry.'}
+        return {'ready': False, 'reason': str(exc), 'next': 'Finish the installed native planning Finalize/audit steps. Preserve actual evidence, then retry.'}
 
 
 def review_source(repo, work):
@@ -449,27 +361,8 @@ def active_layers(repo, work):
 
 
 def dispatch_patch_state(repo, work, code_snapshot):
-    """Review patches must follow classification of every active layer."""
-    if not review_source(repo, work):
-        return {'ready': True}
-    records = work['sdd'].get('native_reviews') or {}
-    started = [r for key, r in records.items() if key != '_contract']
-    if not started:
-        return {'ready': True}  # Initial implementation precedes review.
-    try:
-        require_review_integrity(repo, work, code_snapshot)
-        for layer in active_layers(repo, work):
-            run = records.get(layer) or {}
-            if run.get('status') not in {'classified', 'passed'}:
-                return {'ready': False, 'reason': 'NATIVE_REVIEW_CLASSIFY_REQUIRED'}
-            if run.get('loopback_required'):
-                return {'ready': False, 'reason': 'NATIVE_REVIEW_LOOPBACK_REQUIRED'}
-            for path, sha in run.get('triage_hashes', {}).items():
-                if hashlib.sha256(repo_file(repo, path).read_bytes()).hexdigest() != sha:
-                    return {'ready': False, 'reason': 'NATIVE_REVIEW_TRIAGE_STALE'}
-        return {'ready': True}
-    except (ValueError, OSError, RuntimeError) as exc:
-        return {'ready': False, 'reason': str(exc)}
+    """Review classification and results do not control product repair."""
+    return {'ready': True, 'state': 'informational'}
 
 
 def validate_finding_policy(finding, dispatch_route):

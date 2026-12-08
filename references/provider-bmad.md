@@ -1,5 +1,7 @@
 # BMAD native execution
 
+Contents: Enter when; Execute; Route, approval and implementation; Native review and close obligations; Exit when; If blocked; Independent plan scope; Self-contained native design and dependencies.
+
 ## Enter when
 
 The current Work selects `bmad`. Read only this Provider guide and the installed native instructions required for the current action.
@@ -28,26 +30,35 @@ Use the route declaration contract linked directly from SKILL.md for all fields 
 
 For dispatch approval/clarification/pause actions, read the BMAD approval reference selected by guidance. Approval does not substitute for native planning or implementation.
 
-Follow the actual step-03 implementation handoff; set SPEC `in-progress` and `baseline_commit` (HEAD or NO_VCS) first. Read the full step and use the implementation child session where required and available; use the installed fallback when unavailable. Pi observes the step read and actual child product writes. Custom handoffs follow actual rendered rules. Full planning requires native Finalize, memlog/audits and required PRD/architecture reviews, not draft artifacts.
-Before Pi dispatch, check `cao host status --host pi` for `child_hooks_installed`.
-Run `cao host install --host pi` and restart when missing: foreground pi-subagents
-children do not inherit ambient extensions. The installer merges the CAO child-only
-extension default; agents with explicit child extension overrides need CAO listed
-there too. Inspect actual agent names/tools first, preserve the native handoff,
-and do not substitute a fabricated `task` tool or `general-purpose` agent.
-Use the installed step-03 handoff verbatim: put design, acceptance and investigation
-details in the SPEC, not additional dispatch instructions. Implementation children
-continue their assigned step; the coordinator owns workflow registration. A failed
-build/test stays in this implementation loop and must be repaired/retested before
-the native review step. Do not rerender/restart Build merely because a child began.
+An empty Open Questions section does not prove resolved business behavior. Route
+check/propose/state and approval request/show expose located warning diagnostics
+for unresolved details in native Intent or acceptance text, such as a unique
+identifier still marked pending or a rule defined only as “按确认后的业务规则”.
+Resolve these through the selected native clarification/review process with exact
+inputs, constraints and observable outcomes. Diagnostics ignore fenced/commented
+examples and are bounded advisory signals, not semantic certification, new hard
+gates or approval. Existing native Open Questions/approval checks remain unchanged.
+
+SDD and Host own review execution. In the main session announce planned metadata and record actual results using [SDD review records](sdd-review-records.md). Review status never grants or blocks CAO execution, repair, verification or completion.
+
+Review real source and tests using the [review input and finding verification
+rules](sdd-review-records.md#review-input-and-finding-verification). Generate diffs
+mechanically from a reliable preimage, covering untracked additions; otherwise
+state that the review is a current-state audit of the actual files. Verify
+content and file coverage, not only patch parser exit status. Never use a
+handwritten summary or ellipsis-filled patch as source. Triage findings by their
+trigger and observed result with reproduction or specific counterevidence;
+absence of a suggested repair guard is not a refutation. Announce before each
+review dispatch and record actual outcomes, including failures, after it returns.
+Missed records may be added late as informational history without new gates.
 
 ### Native review and close obligations
 
 These obligations follow the actual BMAD oneshot route for light, standard and comprehensive profiles. A route-bound primary SPEC is sufficient to identify them; standard/comprehensive must not bypass them by omitting a light `spec_binding`.
 
-Before business implementation, configure verification and explicitly reanchor an existing Work if needed. The host blocks business writes until that baseline is accepted; native CAO/SDD artifacts, manifests and initial test/verification scaffolding remain writable. Tests do not have to pass before implementation. Do not install dependencies or expand scaffolding into implementation without the applicable authorization.
+Prepare verification and explicitly reanchor changed baseline inputs when needed. Under `provider-owned-v1`, baseline readiness guides recovery and final acceptance; it is not a product-write permit. Preserve authorized scope, user pause and actual writer conflicts. Tests need not pass before repair. Legacy Work retains its earlier policy until explicit migration.
 
-At a review action read only the route-specific reference returned by guidance: oneshot uses raw Markdown plus `review submit`; dispatch preserves raw Markdown/JSON, classifies ALL layers before patches, then resolves them. Preserve native independent execution, every active layer and current evidence. A manual implementation_review gate cannot replace these obligations. Follow native Finalize/rebind and verification ordering, and the native Commit step when Git is available; uncommitted Work product/SPEC changes block done. Never push unless authorized.
+SDD and Host own review execution. In the main session announce planned metadata and record actual results using [SDD review records](sdd-review-records.md). Review status never grants or blocks CAO execution, repair, verification or completion.
 
 Bind ALL current requirement stories/epics using repeated `cao sdd plan bind --plan-item <sprint-status.yaml-or-yml>#<story-id-or-epic-N>`. A project sprint may include unrelated historical work; do not bind or complete it merely because the file exists. Without a separate plan, Direct Build still must finish its SPEC Tasks & Acceptance; `--no-plan` cannot waive these tasks. oneshot may legitimately have no task plan. Use actual native status/task progress as lifecycle source, regardless of title/filename spelling; native in-review remains CAO implementation; complete all associated native units before CAO evidence review.
 
@@ -62,11 +73,7 @@ For sprint mode, stable Build sets the story to `review` while its SPEC becomes
 `done`. Follow the installed `bmad-code-review` Skill to close the matching story
 to `done`; do not rerun Build or hand-edit status to bypass that native step.
 
-Planning and implementation output directories follow the merged stable BMAD
-project configuration. Custom roots must remain inside the repository and cannot
-alias protected state or source roots. Changed output configuration invalidates
-the recorded route and requires reviewed rebinding. Disabling every review layer
-is a native blocking condition in stable BMAD; enable a layer and render again.
+SDD and Host own review execution. In the main session announce planned metadata and record actual results using [SDD review records](sdd-review-records.md). Review status never grants or blocks CAO execution, repair, verification or completion.
 
 ## Exit when
 
@@ -88,3 +95,13 @@ Use `cao sdd plan bind --no-plan` only when no associated independent plan exist
 and the route permits it. Full planning cannot use this to remove sprint/story
 obligations. Workflow completion preserves a valid existing scope and rejects an
 unresolved scope immediately. Do not bind SPEC as tasks or invent a SPEC#item.
+
+## Self-contained native design and dependencies
+
+Use the selected BMAD workflow for clarification and design, retaining its native oneshot structure. Place confirmed behavior, edge cases and constraints in Intent and Implementation Notes rather than relying on an unwritten generic design. For a JSON formatter, this includes format/compact behavior, field order, every JSON top-level type, empty-input errors, existing Jackson use and any prohibition on new interfaces or dependencies. These are example project requirements, not global CAO policy.
+
+Required route artifacts and declared frontmatter context paths must be readable files inside the repository. Context accepts a path scalar, inline path list or indented list under context, required_context or context_files. The exact `{project-root}/` prefix resolves inside the repository; other placeholders, prefix escapes and external symlinks are rejected without rewriting the SPEC. Body references resolve from the SPEC directory (legacy repository-relative references remain supported); explicit `../` references never fall back to a different repository-root file. Ordinary local Markdown links and backtick document paths produce advisory diagnostics; they do not become completion gates. Keep essential content self-contained or declare it as required context. Missing context must be repaired before proceeding.
+
+CAO `provider-owned-v1` records key native evidence and checks final completion;
+SDD/Host own internal steps, prompts, agents and reviews. For explicit historical
+Work upgrades, see [policy migration](orchestration-policy.md).

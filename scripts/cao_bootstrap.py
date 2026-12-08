@@ -34,6 +34,7 @@ from scripts.cao_providers import (
 from scripts.cao_runtime import action, config, locked_command, now, repo_root, save_json
 from scripts.cao_sessions import register_session
 from scripts.cao_work_store import load_index, load_work, save_index, work_summary
+from scripts.child_context import emit_child_query
 from scripts.completion_policy import normalize_scripts
 from scripts.provider_restart import restart_state
 from scripts.startup_request import ORDER as STARTUP_ORDER, pending_request
@@ -50,6 +51,9 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
     Agent changed.
     """
     repo = repo_root(args.repo)
+    child_result = emit_child_query(repo, args)
+    if child_result is not None:
+        return child_result
     # Idempotent re-check: covers projects provisioned before this step existed,
     # and files the user deleted. Never overwrites an existing file.
     project_instructions = install_project_instruction_templates(repo, getattr(args, "host", None) or detect_current_host())

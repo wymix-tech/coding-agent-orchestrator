@@ -18,6 +18,73 @@ def prerequisites(repo, work):
     return result
 
 
+def provider_owned_prerequisites(repo, work):
+    """Final obligations concern identity, native outcomes and stable inputs."""
+    from scripts.cao_runtime import sha256_file
+    from scripts.cao_providers import restart_state, detect_current_host
+    from scripts.cao_path import path_assessment_state, gate_state, gate_is_auto_derived
+    from scripts.cao_tool_policy import verification_baseline_state
+    from scripts.cao_plans import provider_verification_plan_state
+    from scripts.native_completion import state as native_state
+    from scripts.runtime_conflicts import state as conflict_state
+    from scripts.cao_provider_workflows import provider_output_dirs
+    from scripts.path_guard import provider_artifact
+    from scripts.light_spec_policy import light_spec_state as spec_state
+    states = []
+    def check(name, read):
+        try:
+            result = read()
+        except (ValueError, OSError, RuntimeError, KeyError) as exc:
+            result = {'ready': False, 'reason': str(exc), 'next': 'Inspect the named source or configuration; preserve the current Work.'}
+        states.append({'obligation': name, **result})
+    check('restart', lambda: restart_state(repo, detect_current_host()))
+    check('active', lambda: {'ready': work.get('status') == 'active', 'reason': 'WORK_NOT_ACTIVE'})
+    check('blockers', lambda: {'ready': not work.get('blockers') and not work.get('pause'), 'reason': 'WORK_PAUSED'})
+    check('requirement', lambda: {'ready': sha256_file(repo / work['requirement']['path']) == work['requirement']['sha256'],
+                                  'reason': 'REQUIREMENT_CHANGED_REANCHOR_REQUIRED'})
+    check('assessment', lambda: path_assessment_state(repo, work))
+    check('baseline', lambda: verification_baseline_state(repo, work))
+    check('runtime', lambda: conflict_state(repo, work, operation='seal'))
+    check('plan_scope', lambda: provider_verification_plan_state(repo, work))
+    profile = (work.get('path_assessment') or {}).get('profile')
+    if profile == 'light':
+        check('light_spec', lambda: spec_state(repo, work, provider_output_dirs(work['sdd']['provider'], repo)))
+    else:
+        from scripts.completion_policy import workflow_ready
+        def workflow():
+            ready, reason = workflow_ready(work, repo)
+            return {'ready': ready, 'reason': reason, 'next': 'Record actual native completion and its output artifacts with cao sdd workflow complete.'}
+        check('workflow', workflow)
+    check('native_finalize', lambda: native_state(repo, work))
+    sdd = work.get('sdd') or {}
+    references = [row.get('path') for row in (sdd.get('route_decision') or {}).get('required_artifacts', [])]
+    references += list((sdd.get('workflow') or {}).get('artifacts', []))
+    for key in ('spec', 'criteria'):
+        references.append(((sdd.get('spec_binding') or {}).get(key) or {}).get('path'))
+    for name in dict.fromkeys(path for path in references if path):
+        def artifact(name=name):
+            path = provider_artifact(repo, name, provider_output_dirs(sdd['provider'], repo))
+            return {'ready': path.is_file() and bool(path.read_bytes().strip()),
+                    'reason': 'NATIVE_COMPLETION_ARTIFACT_MISSING', 'source': name,
+                    'next': 'Restore the referenced native output or correct its explicit binding; do not fabricate completion.'}
+        check('artifact:' + name, artifact)
+    def manual():
+        gates = gate_state(work, True, True, repo=repo)
+        pending = [name for name in gates['pending'] if not gate_is_auto_derived(name)]
+        return {'ready': not pending, 'reason': 'REQUIRED_PROJECT_GATES_PENDING', 'pending_gates': pending}
+    check('manual_gates', manual)
+    if work.get('project_change'):
+        from scripts.project_context import load_context
+        from scripts.project_inspection import drift
+        def migration():
+            changed = drift(repo, load_context(repo), work['project_binding']['scopes'], work, allow_migration=False)
+            return {'ready': not changed, 'reason': 'PROJECT_MIGRATION_TARGET_MISMATCH', 'differences': changed}
+        check('migration_target', migration)
+    blockers = [row for row in states if not row['ready']]
+    return {'ready': not blockers, 'reason': blockers[0].get('reason') if blockers else None,
+            'obligations': states, 'blockers': blockers, 'warnings': []}
+
+
 def inputs(repo, work, technical=None):
     from scripts.cao_runtime import config, sha256_file
     from scripts.cao_completion import verification_inputs
@@ -152,14 +219,27 @@ def _evidence_state(repo, work, *, evaluation=None):
         provider = work['sdd']['provider']
         parsed = []
         for ref in reports:
-            path = provider_artifact(repo, ref['path'], provider_output_dirs(provider, repo))
+            from scripts.derived_evidence import resolve
+            path = resolve(repo, work, ref['path'])
             if sha256_file(path) != ref['sha256']:
                 return {**pending, 'state': 'stale', 'reason': 'NATIVE_COMPLETION_REPORT_CHANGED',
                         'changed_paths': [ref['path']]}
             from scripts.native_reports import read as read_native_report
-            parsed.append(read_native_report(repo, work, path))
+            parsed.append(read_native_report(repo, work, path, mapping=record.get('report_mappings', {}).get(ref['path'])))
         from scripts.native_reports import validate_coverage
         validate_coverage(repo, work, reports, parsed, record.get('gates', []))
+        from scripts.orchestration_policy import enabled as provider_owned
+        if provider_owned(work) and explanation['reason'] == 'unobserved':
+            from scripts.native_execution import receipt_matches
+            grounded = all(receipt_matches(repo, work, [ref], binding=record)
+                           or any(check.get('gates') and check.get('evidence')
+                                  for check in observation.get('check_records', []))
+                           for ref, observation in zip(reports, parsed))
+            # validate_coverage already dereferenced every gated check against
+            # current real receipts. A wrapper report need not itself be stdout.
+            if not grounded:
+                return {**pending, 'reason': 'NATIVE_COMPLETION_EXECUTION_SOURCE_REQUIRED',
+                        'next': 'Preserve the native declaration; capture the actual native test command with lifecycle execute or a supported Host receipt, then bind its report.'}
         from scripts.evidence_archive import validate_manifest
         validate_manifest(repo, work, reports, record.get('selected_evidence_ids') or [])
         if parsed != record.get('observations'):
@@ -232,17 +312,10 @@ def next_action(repo, work, *, native=None, evidence=None, current_inputs=None):
     native = prerequisites(repo, work) if native is None else native
     if not native['ready']:
         blocker = native['blockers'][0]
-        from scripts.native_review_navigation import initial_implementation_action
-        implementation = initial_implementation_action(repo, work, blocker)
-        if implementation:
-            return implementation
         result = {'type': 'agent', 'stage': 'verification_setup' if blocker.get('obligation') == 'baseline' else 'execution',
                   'reason': blocker.get('progress_reason') or blocker.get('reason'),
                   'blocker': blocker, 'instruction': blocker.get('next') or 'Run `cao conformance check` and resolve the reported native obligation before binding completion evidence.'}
-        if blocker.get('review_progress'):
-            from scripts.review_guidance import progress_commands, anchor_commands
-            result.update(review_phase=blocker['review_phase'], preserve_review=blocker.get('preserve_review', False),
-                          next_commands=anchor_commands(work, progress_commands(work, blocker['review_progress'])))
+
         return result
     evidence = evidence_state(repo, work) if evidence is None else evidence
     if not evidence['ready']:
@@ -319,16 +392,45 @@ def binding_command(args):
         reports = []
         candidate = deepcopy(work)
         old_reports = [ref['path'] for ref in (work['sdd'].get('completion_evidence') or {}).get('reports', [])]
-        retained = sorted(set(work['sdd'].get('native_completion_report_outputs', [])) | set(old_reports))
+        from scripts.orchestration_policy import enabled as provider_owned
+        retained = sorted(set(work['sdd'].get('native_completion_report_outputs', []))
+                          | (set() if provider_owned(work) else set(old_reports)))
         candidate['sdd']['native_completion_report_outputs'] = retained
         candidate['sdd']['completion_evidence'] = {'reports': [{'path': name} for name in args.report]}
         observations = []
+        mappings = {}
+        if getattr(args, 'mapping', None):
+            if getattr(args, '_mapping_loaded', False):
+                declaration = args._mapping_body
+            else:
+                from scripts.json_inputs import read as read_mapping
+                declaration, _ = read_mapping(args.mapping, repo=repo)
+            if not isinstance(declaration, dict):
+                raise ValueError('NATIVE_MAPPING_OBJECT_REQUIRED')
+            if 'reports' in declaration:
+                mappings = declaration['reports']
+                if not isinstance(mappings, dict):
+                    raise ValueError('NATIVE_MAPPING_OBJECT_REQUIRED')
+            elif len(args.report) == 1:
+                mappings = {args.report[0]: declaration}
+            else:
+                raise ValueError('NATIVE_MAPPING_REPORT_SELECTION_REQUIRED')
+        retained_mappings = {}
         for name in args.report:
-            path = provider_artifact(repo, name, provider_output_dirs(work['sdd']['provider'], repo))
+            from scripts.derived_evidence import resolve
+            path = resolve(repo, candidate, name)
             if path.suffix.lower() not in {'.md', '.json', '.yaml', '.yml', '.txt', '.log'} or (not path.read_bytes().strip() and not any(ref.get('path') == path.relative_to(repo).as_posix() for row in receipts(work) for ref in row.get('reports', []))):
                 raise ValueError('NATIVE_COMPLETION_REPORT_INVALID')
             from scripts.native_reports import read as read_native_report
-            observations.append(read_native_report(repo, candidate, path))
+            selected_mapping = mappings.get(name)
+            if selected_mapping is None:
+                selected_mapping = ((work['sdd'].get('completion_evidence') or {}).get('report_mappings') or {}).get(path.relative_to(repo).as_posix())
+            if selected_mapping is not None:
+                if not isinstance(selected_mapping, dict):
+                    raise ValueError('NATIVE_MAPPING_OBJECT_REQUIRED')
+                selected_mapping = {**selected_mapping, 'source_sha256': selected_mapping.get('source_sha256', sha256_file(path))}
+                retained_mappings[path.relative_to(repo).as_posix()] = selected_mapping
+            observations.append(read_native_report(repo, candidate, path, mapping=selected_mapping))
             ref = {'path': path.relative_to(repo).as_posix(), 'sha256': sha256_file(path)}
             if ref not in reports:
                 reports.append(ref)
@@ -346,13 +448,16 @@ def binding_command(args):
                 raise ValueError('NATIVE_COMPLETION_REPORT_OTHER_WORK: bind a fresh native result for this Work')
         sdd = work['sdd']
         workflow = sdd.get('workflow') or {}
-        gates = sorted(set(args.gate or []))
+        from scripts.orchestration_policy import enabled as provider_owned
+        inferred = set().union(*(set(item.get('gate_coverage', [])) for item in observations))
+        required_native = set((work.get('path_assessment') or {}).get('required_gates', [])) & NATIVE_VERIFICATION_GATES
+        gates = sorted(set(args.gate if args.gate is not None else inferred & required_native if provider_owned(work) else []))
         required = set((work.get('path_assessment') or {}).get('required_gates', []))
         if set(gates) - required:
             raise ValueError('NATIVE_COMPLETION_GATE_UNKNOWN')
         from scripts.evidence_domains import capture
         candidate['sdd']['completion_evidence'] = {'reports': reports, 'observations': observations}
-        record = {'version': VERSION, 'at': now(), 'gates': gates, 'reports': reports,
+        record = {'version': VERSION, 'at': now(), 'gates': gates, 'reports': reports, 'report_mappings': retained_mappings,
                   'observations': observations, 'domains': capture(repo, candidate, [command for row in observations for command in row.get('commands', [])]),
                   'inputs': inputs(repo, candidate),
                   'provenance': {'kind': 'native_workflow_binding', 'workflow': workflow.get('name'),
@@ -364,7 +469,7 @@ def binding_command(args):
         material_changes = set(changed_domains(previous.get('domains', {}), record['domains'])['changed_domains']) & {'product', 'native_sources', 'native_scope', 'native_dependencies', 'policy'}
         changed_native_inputs = bool(previous and (previous.get('inputs') != record['inputs'] or material_changes))
         from scripts.native_reports import validate_coverage
-        record['covered_gates'] = validate_coverage(repo, candidate, reports, observations, gates, previous_binding=previous)
+        record['covered_gates'] = validate_coverage(repo, candidate, reports, observations, gates, previous_binding=previous, explicit_gates=args.gate is not None)
         record['evidence_protocol'] = 2
         execution_reports = [ref for ref, observation in zip(reports, observations)
                              if not (observation.get('check_records') and set(observation['evidence_types']) <= {'acceptance_result', 'security_result', 'manual_result'})]
@@ -377,7 +482,7 @@ def binding_command(args):
         from scripts.evidence_archive import validate_manifest
         record['selected_evidence_ids'] = validate_manifest(repo, candidate, reports, getattr(args, 'evidence', None) or [])
         old = sdd.get('completion_evidence')
-        if old and old.get('inputs') == record['inputs'] and old.get('reports') == reports and old.get('gates', []) == gates and old.get('domains') == record['domains'] and old.get('observations') == observations and old.get('selected_evidence_ids', []) == record['selected_evidence_ids']:
+        if old and old.get('inputs') == record['inputs'] and old.get('reports') == reports and old.get('gates', []) == gates and old.get('domains') == record['domains'] and old.get('observations') == observations and old.get('report_mappings', {}) == retained_mappings and old.get('selected_evidence_ids', []) == record['selected_evidence_ids']:
             changed = bool(sdd.pop('completion_binding_failure', None))
             if (sdd.get('completion_repair') or {}).get('kind') == 'product':
                 sdd.setdefault('completion_repair_history', []).append(sdd.pop('completion_repair'))
@@ -392,7 +497,7 @@ def binding_command(args):
         sdd.pop('completion_binding_failure', None)
         if (sdd.get('completion_repair') or {}).get('kind') == 'product':
             sdd.setdefault('completion_repair_history', []).append(sdd.pop('completion_repair'))
-        sdd['native_completion_report_outputs'] = sorted(set(retained) | {ref['path'] for ref in reports})
+        sdd['native_completion_report_outputs'] = sorted(set(retained) | (set() if provider_owned(work) else {ref['path'] for ref in reports}))
         sdd['completion_evidence'] = record
         queue_event(work, {'event': 'sdd.completion.bound', 'work_item_id': work['id'],
                            'reports': reports, 'occurred_at': now()})
@@ -423,6 +528,12 @@ def command(args):
     from scripts.completion_repairs import current, record, response
     repo = repo_root(args.repo)
     request = {key: sorted(set(getattr(args, key, None) or [])) for key in ('report', 'gate', 'evidence')}
+    if getattr(args, 'mapping', None):
+        from scripts.json_inputs import read as read_mapping
+        from scripts.native_obligations import digest
+        args._mapping_body, _ = read_mapping(args.mapping, repo=repo)
+        args._mapping_loaded = True
+        request['mapping_sha256'] = digest(args._mapping_body)
     with repo_transaction(repo):
         work = resolve_work(repo, args.work)
         if work and enabled(work):
@@ -486,6 +597,7 @@ def register(sub):
             parser.add_argument('--path', action='append', required=True)
             parser.add_argument('--review', action='store_true', help='Declare shared inputs used by native reviewers')
         if name == 'bind':
+            parser.add_argument('--mapping', help='Read-only native field mapping JSON; use - for stdin')
             parser.add_argument('--report', action='append', default=[])
             parser.add_argument('--evidence', action='append', default=[])
             parser.add_argument('--gate', action='append', help='Work verification duty covered by the native report; repeat for every applicable duty')

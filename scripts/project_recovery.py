@@ -64,7 +64,24 @@ def setup_recovery(repo, args, code):
     rule = (getattr(args, 'rule', None) or interview.get('rule')
             or prepared_rule.get('id') or data.get('identity', {}).get('rule', {}).get('id') or 'explicit')
     command = 'cao project setup identity --scope ' + shlex.quote(scope) + ' --rule ' + rule
-    if code in {'PROJECT_FRAMEWORK_VERSION_REQUIRED', 'PROJECT_DEPENDENCY_VERSION_REQUIRED', 'PROJECT_IDENTITY_REQUIRED'}:
+    diagnostic = {'code': code, 'input': '.orchestrator/inputs/project-' + scope + '/setup.json'}
+    if code == 'PROJECT_SETUP_EXPLICIT_PLAN_REQUIRED' and getattr(args, 'setup_action', None) == 'identity':
+        from scripts.setup_navigation import identity_navigation
+        instruction = identity_navigation(repo, scope)['instruction'] + ' '
+        expected = 'Use a compatible initialization identity rule, not an architecture template; preserve saved answers.'
+    elif getattr(args, 'setup_action', None) == 'identity':
+        from scripts.setup_rules import describe
+        spec = describe(rule, framework=framework) if rule != 'explicit' else {}
+        field = getattr(args, 'field', None)
+        guidance = spec.get('field_guidance', {}).get(field, '')
+        instruction = ('Resume `' + command + '`; preserve saved answers and their user evidence. '
+                       'Correct only the reported identity field using its field guidance; ask for a replacement '
+                       'only if the original value violates that field contract. Save the answer through identity '
+                       '--field/--value/--evidence before drafting or planning setup. ' + guidance + ' ')
+        diagnostic['input'] = '.orchestrator/project/identity/' + scope + '.json'
+        diagnostic['field'] = field
+        expected = guidance or 'A valid value for this identity field, backed by actual user evidence; inspect project setup identity field_guidance.'
+    elif code in {'PROJECT_FRAMEWORK_VERSION_REQUIRED', 'PROJECT_DEPENDENCY_VERSION_REQUIRED', 'PROJECT_IDENTITY_REQUIRED'}:
         instruction = 'Resume `' + command + '`; ask/save only the returned missing field using actual user evidence. '
         expected = 'Exact framework/dependency release major.minor.patch; JUnit generation 5 may be managed by the confirmed Spring Boot BOM.'
     elif code in {'PROJECT_SETUP_FRAMEWORK_PLAN_REQUIRED', 'PROJECT_SETUP_FRAMEWORK_VERSION_MISMATCH', 'PROJECT_SETUP_FRAMEWORK_CHECK_REQUIRED'}:
@@ -78,5 +95,5 @@ def setup_recovery(repo, args, code):
         if code == 'PROJECT_SETUP_EXPLICIT_PLAN_REQUIRED':
             instruction += 'Preserve the confirmed stack/version; use `project setup draft` without --rule and fill its explicit plan instead of choosing another framework release. '
         expected = 'A valid prepared project input with recorded user provenance.'
-    return {'diagnostics': [{'code': code, 'input': '.orchestrator/inputs/project-' + scope + '/setup.json', 'expected': expected}],
+    return {'diagnostics': [{**diagnostic, 'expected': expected}],
             'next': {'type': 'agent', 'stage': 'project_setup', 'owner': 'project', 'instruction': instruction + RUNTIME_BOUNDARY}}

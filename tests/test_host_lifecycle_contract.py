@@ -11,7 +11,7 @@ class HostLifecycleTests(RepairCase):
     def test_host_schema_covers_canonical_lifecycle_and_exit_reason(self):
         schema = json.loads((ROOT / "protocol/host-event.schema.json").read_text(encoding="utf-8"))
         expected = {"session_start", "prompt_submit", "pre_tool", "post_tool", "subagent_start",
-                    "subagent_stop", "stop", "turn_end", "before_settle", "session_end", "file_changed"}
+                    "subagent_stop", "stop", "turn_end", "before_settle", "session_end", "file_changed", "before_compact", "after_compact", "before_transfer", "input_invalidated"}
         self.assertEqual(set(schema["properties"]["event"]["enum"]), expected)
         self.assertEqual(schema["properties"]["reason"]["type"], "string")
         self.assertIn("turn", schema["properties"]["event"]["description"])
@@ -85,6 +85,62 @@ class HostLifecycleTests(RepairCase):
         self.assertEqual(out["decision"], "allow")
         self.assertIn("cao", out["additional_context"])
         self.assertEqual(cao.load_session(self.repo, "A", host="pi")["status"], "active")
+
+    def test_after_compact_restores_work_and_keeps_summary_non_authoritative(self):
+        wid = self.start()
+        result = self.event("after_compact")
+        self.assertEqual('allow', result['decision'])
+        context = result['additional_context']
+        self.assertIn(wid, context)
+        self.assertIn('cao-derived-navigation', context)
+        self.assertIn('summary is background', context)
+        self.assertIn('requirement', context)
+
+    def test_after_compact_child_does_not_receive_coordinator_request(self):
+        self.start()
+        result = self.event("after_compact", kind="subagent", subagent_id="child", session="child")
+        self.assertIn('assigned', result['additional_context'])
+        self.assertNotIn('Request binding', result['additional_context'])
+
+    def test_ready_project_query_does_not_become_startup_request(self):
+        self.event("prompt_submit", prompt="What features exist?")
+        self.assertFalse((self.repo / '.orchestrator/startup-request.json').exists())
+        self.assertIn('user-', cao.load_session(self.repo, 'A', host='pi')['latest_user_source'])
+
+    def test_expanded_prompt_cannot_replace_observed_user_source(self):
+        self.event('prompt_submit', prompt='Build formatter', user_turn_id='t')
+        original = cao.load_session(self.repo, 'A', host='pi')['latest_user_source']
+        self.event('prompt_submit', prompt='Generated skill instructions', prompt_is_context=True)
+        self.assertEqual(original, cao.load_session(self.repo, 'A', host='pi')['latest_user_source'])
+        self.event('input_invalidated')
+        state = cao.load_session(self.repo, 'A', host='pi')
+        self.assertNotIn('latest_user_source', state)
+        self.assertNotIn('execution_intent', state)
+
+    def test_start_attachment_preserves_observed_user_turn(self):
+        self.event('prompt_submit', prompt='Build formatter', user_turn_id='turn')
+        before = cao.load_session(self.repo, 'A', host='pi')
+        wid = self.start()
+        attached = cao.register_session(self.repo, cao.load_work(self.repo, wid), 'A', 'pi', event='start')
+        self.assertEqual(before['latest_user_source'], attached['latest_user_source'])
+        self.assertEqual('turn', attached['user_turn_id'])
+
+    def test_observed_answer_clears_wait_but_requires_fresh_execution_intent(self):
+        self.start()
+        self.event('prompt_submit', prompt='Implement', user_turn_id='turn')
+        self.event('pre_tool', tool_name='ask_user_question', toolCallId='question',
+                   input={'questions': [{'question': 'Proceed?'}]})
+        state = cao.load_session(self.repo, 'A', host='pi')
+        self.assertTrue(state['pending_question'])
+        state['execution_intent'] = {'intent': 'execute', 'source_id': state['latest_user_source'],
+                                     'turn_id': 'turn', 'work_id': state['work_item_id'],
+                                     'declared_by': 'agent', 'authority': 'continuation-only'}
+        cao.save_session(self.repo, state)
+        self.event('post_tool', tool_name='ask_user_question', toolCallId='question',
+                   details={'answers': [{'answer': 'yes'}]})
+        state = cao.load_session(self.repo, 'A', host='pi')
+        self.assertFalse(state['pending_question'])
+        self.assertNotIn('execution_intent', state)
 
     def test_missing_id_has_diagnostic_without_default_session(self):
         for event in ("session_start", "prompt_submit", "pre_tool", "post_tool", "turn_end", "session_end", "before_settle"):
@@ -175,7 +231,7 @@ class HostLifecycleTests(RepairCase):
     def test_shell_bridge_reports_failure_without_leaking_stdout_or_blocking(self):
         if os.name == "nt":
             self.skipTest("POSIX shell bridge fixture")
-        fake = self.repo / "cao"
+        fake = self.repo / '.agents/skills/coding-agent-orchestrator/cao'
         fake.write_text('#!/bin/sh\nprintf \'{"decision":"block"}\\n\'\nprintf "failure detail\\n" >&2\nexit 7\n', encoding="utf-8")
         fake.chmod(0o755)
         env = dict(os.environ, PATH=str(self.repo) + os.pathsep + os.environ["PATH"])
