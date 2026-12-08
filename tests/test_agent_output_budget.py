@@ -31,13 +31,21 @@ class AgentBudget(unittest.TestCase):
                 self.assertEqual(['canonical/report.json'], result['evidence']['reports'])
                 self.assertEqual(original, raw)
 
+    def test_oversized_non_active_status_keeps_its_nested_work_identity(self):
+        result = agent_view({'ok': True, 'work': {'work_item': {'id': 'suspended-work'},
+                            'next': {'command': 'x' * 50000}}})
+        self.assertEqual(['next', '--work', 'suspended-work'], result['next_commands'][0]['argv'][-3:])
+        self.assertEqual('suspended-work', result['work_id'])
+        self.assertNotIn('--full-json', result['next_commands'][0]['argv'])
+
     def test_oversized_command_is_replaced_whole_with_inspect(self):
         raw = {'ok': False, 'error': 'BLOCKED', 'work_id': 'W1', 'next_commands': [{'argv': ['cao', 'x' * 30000]}]}
         result = agent_view(raw)
         self.assertLessEqual(len(self.encoded(result)), 24 * 1024)
         self.assertFalse(result['ok'])
         self.assertTrue(result['presentation']['oversized'])
-        self.assertEqual(['status', '--work', 'W1', '--full-json'], result['next_commands'][0]['argv'][-4:])
+        self.assertEqual(['next', '--work', 'W1'], result['next_commands'][0]['argv'][-3:])
+        self.assertNotIn('--full-json', result['next_commands'][0]['argv'])
 
     def test_large_blocker_keeps_reason_and_short_repair_command(self):
         commands = [{'argv': ['cao', 'sdd', 'review', 'resolution-draft', '--layer', 'code', '--work', 'W1']}]

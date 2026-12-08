@@ -55,7 +55,10 @@ def gate_state(work: dict[str, Any], verification_fresh: bool, sdd_ready: bool =
         from scripts.conformance import native_gate_evidence
         derived = native_gate_evidence(repo, work)
     assessment = work.get("path_assessment") or {}
-    gates = [str(gate) for gate in (assessment.get("required_gates") or [])]
+    declared = [str(gate) for gate in (assessment.get("required_gates") or [])]
+    # SDD reviews are descriptive, including legacy profile/risk review gates.
+    informational = [gate for gate in declared if gate.endswith('_review')]
+    gates = [gate for gate in declared if gate not in informational]
     status = work.get("gate_status") or {}
     satisfied: list[str] = []
     pending: list[str] = []
@@ -76,7 +79,7 @@ def gate_state(work: dict[str, Any], verification_fresh: bool, sdd_ready: bool =
             evidence = status.get(gate) or {}
             ok = bool(evidence.get("satisfied") and evidence_matches(work, evidence))
         (satisfied if ok else pending).append(gate)
-    return {"gates": gates, "satisfied": satisfied, "pending": pending, "native_evidence": derived}
+    return {"gates": gates, "satisfied": satisfied, "pending": pending, "native_evidence": derived, "informational": informational}
 
 
 def normalize_path_risk_flag(value: str) -> str:

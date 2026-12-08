@@ -38,7 +38,7 @@ def dependencies(repo, work, commands=()):
     from scripts.cao_provider_workflows import workflow_command_identities
     from scripts.path_guard import repo_file
     sdd = work.get('sdd') or {}
-    declared = set(sdd.get('native_execution_dependencies') or []) | set(sdd.get('native_review_dependencies') or [])
+    declared = set(sdd.get('native_execution_dependencies') or [])
     names = set(declared)
     execution = (sdd.get('workflow') or {}).get('execution') or {}
     for command in [execution.get('command') or '', *commands]:

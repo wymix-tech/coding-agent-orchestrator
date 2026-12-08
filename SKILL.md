@@ -14,13 +14,10 @@ description: Coordinate non-trivial repository coding work across sessions and a
 3. Read the current output's `guidance.read_before_action` files, then execute its `next`
    (`bootstrap`) or `action` (`next`). If guidance resources are missing, repair the installation;
    do not invent the missing instructions or bypass gates.
-4. Read only the stage guide and current Provider guide required for this action. References
-   below resolve relative to this Skill's root, not the product repository's working directory.
+4. Read the current stage and Provider guides. Links resolve relative to this Skill root.
 5. After resolving startup/setup, rerun bootstrap. During execution follow `cao next` and the
    installed native workflow. After meaningful slices checkpoint; after material changes refresh
    only applicable invalidated evidence. A resumed Work continues from its current phase.
-
-Empty runtime product: follow [project initialization](references/project-initialization.md) before creating business Work. Initialize exact scaffold/checks without a temporary Work; project checks never certify business acceptance.
 
 ## Load on demand
 
@@ -41,43 +38,26 @@ Empty runtime product: follow [project initialization](references/project-initia
 | Blockers, requirement changes, stale evidence, missing sources or abandoned runs | [Recovery](references/recovery.md) |
 | Declare/repair a native route (`NATIVE_ROUTE_*`); not workflow/SPEC preparation | [Native route contract](references/native-route-contract.md) |
 | BMAD dispatch Open Questions, approval or paused implementation | [BMAD approval](references/bmad-approval.md) |
-| BMAD dispatch review/Classify/Resolve action | [BMAD dispatch review](references/bmad-review-dispatch.md) |
-| BMAD oneshot review/submit action | [BMAD oneshot review](references/bmad-review-oneshot.md) |
+| BMAD dispatch review metadata/results | [BMAD dispatch review](references/bmad-review-dispatch.md) |
+| BMAD oneshot review metadata/results | [BMAD oneshot review](references/bmad-review-oneshot.md) |
 | Legacy contract-1 independent acceptance fields | [Acceptance protocol](references/sdd-acceptance-protocol.md) |
 | Legacy acceptance executor mode is `command` | [Command acceptance](references/sdd-acceptance-command.md) |
 | Legacy acceptance executor mode is `skill` | [Skill acceptance](references/sdd-acceptance-skill.md) |
 
-Read current stage files fully; defer unrelated providers, source scripts and historical notes. If a native Skill requires a renderer, run its exact installed renderer and read the result;
-rendering loads instructions and does not execute/complete the workflow.
+Read current stage files. Native rendering loads instructions; it is not execution.
 
 ## Execution flow
 
-Resume at the current state; native instructions determine internal workflow order.
+Resume current state; native instructions determine workflow order.
 
 ```mermaid
-flowchart TD
-    A["bootstrap"] --> B{"Authorized SDD ready?"}
-    B -->|No| C["Obtain required choice or repair selected installation"]
-    C --> A
-    B -->|Yes| P["Confirm project background and prepare scaffold"]
-    P --> Q["Establish actual project checks and pass initialization"]
-    Q --> D{"Current Work exists?"}
-    D -->|No| E["Restore Work or clarify scope/technology and register requirement"]
-    E --> A
-    D -->|Yes| F{"Inherited baseline current and accepted?"}
-    F -->|No| G["Configure or review baseline; approve and reanchor when required"]
-    G --> A
-    F -->|Yes| H["Confirm assessment and current next action"]
-    H --> I["Execute selected Provider workflow and all associated scope"]
-    I --> J{"Entire native scope and close duties complete?"}
-    J -->|No| I
-    J -->|Yes| EVIDENCE["Bind native reports and check conformance"]
-    EVIDENCE --> K["cao verify: project baseline"]
-    K --> L{"Fresh valid verification?"}
-    L -->|No| M["Resolve blocker and refresh affected evidence"]
-    M --> H
-    L -->|Yes| N["Check current completion evidence"]
-    N --> O["cao done enforces all gates"]
+flowchart LR
+    A[bootstrap] --> B[Project and Work ready]
+    B --> C[Native execution]
+    C --> D[Key checkpoints and bind reports]
+    D --> G[conformance]
+    G --> E[verify]
+    E --> F[done]
 ```
 
 Contract 2 keeps native tests/reviews/acceptance/finalize in implementation.
@@ -121,3 +101,20 @@ executor. Preserve native Commit/approval order; commit alone needs no reanchor.
   Follow native local Commit obligations; never push without authorization.
 
 Inspect `cao acceptance status` before closing. Project baseline and complete native evidence must be current. Standards are inherited; prior Work results are not.
+
+### Native planning and continuity
+
+Use the selected Provider's actual SPEC for design; keep it self-contained and verify writes before referencing documents. See [BMAD](references/provider-bmad.md). Route restrictions expire when their conditions change: follow the returned current action after acceptance.
+
+For observed request IDs, `cao request bind`, per-turn `cao request intent`, and compaction recovery, read [Task continuity](references/task-continuity.md).
+
+## Project runtime and SDD reviews
+
+Always invoke this project’s `.agents/skills/coding-agent-orchestrator/cao`. Install/update with `cao project-install --repo <project> --apply --host <host>`; preview without `--apply`. Never register the development repository. Reload the Host once after updating.
+
+SDD reviews are informational: in the main session announce planned review metadata, then record actual outcomes. Read [SDD review records](references/sdd-review-records.md). CAO does not select or gate reviewers, models, prompts, classification or repairs; missing/negative results never block tools, verify or done.
+
+New Work uses `provider-owned-v1`: native stages, handoffs, child registration and prompts
+do not gate writes. Preserve pause, scope, actual conflicts and state integrity; validate
+real evidence at completion. [Explicit policy upgrades](references/orchestration-policy.md)
+preserve historical Work.

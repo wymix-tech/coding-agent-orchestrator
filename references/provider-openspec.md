@@ -35,3 +35,12 @@ All associated native tasks, testing, reviews, acceptance and required native Co
 ## If blocked
 
 Inspect `native_sync` diagnostics and associate the actual source. Source sync does not refresh acceptance hashes: review changed SPEC/criteria, explicitly rebind if needed, and reverify. Never invent entrypoints, reports or historical execution.
+
+
+## Review reporting
+
+SDD and Host own review execution. In the main session announce planned metadata and record actual results using [SDD review records](sdd-review-records.md). Review status never grants or blocks CAO execution, repair, verification or completion.
+
+CAO `provider-owned-v1` records key native evidence and checks final completion;
+SDD/Host own internal steps, prompts, agents and reviews. For explicit historical
+Work upgrades, see [policy migration](orchestration-policy.md).

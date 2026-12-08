@@ -7,6 +7,15 @@ def project_launchers(cwd):
     cwd = Path(cwd).resolve()
     result = set()
     for repo in (cwd, *cwd.parents):
+        local = repo / '.agents/skills/coding-agent-orchestrator'
+        if (local / '.cao-installation.json').is_file():
+            try:
+                from scripts.project_installation import safe_path, validate
+                safe_path(repo, local)
+                validate(local)
+                result.add(str((local / 'cao').resolve()))
+            except (ValueError, OSError):
+                pass
         settings = repo / '.pi/settings.json'
         if not settings.is_file():
             continue

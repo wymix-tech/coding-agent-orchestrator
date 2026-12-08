@@ -67,9 +67,11 @@ from scripts.cao_work_store import (
     stable_work_id,
     work_summary,
 )
+from scripts.child_context import emit_child_query
 from scripts.completion_policy import reset_requirement
 from scripts.openspec_archive import relocate_acceptance_sources
 from scripts.provider_restart import restart_state
+from scripts.recovery_plan import read_work as read_work_readonly
 from scripts.sdd_acceptance_files import source_hashes
 from scripts.sdd_acceptance_runtime import reanchor_record
 from scripts.startup_request import consume_request
@@ -80,6 +82,22 @@ from scripts.verification_setup import setup_instruction, setup_state
 @locked_command
 def _prepare_start(args: argparse.Namespace):
     repo = repo_root(args.repo); ensure_initialized(repo)
+    # Bare start during recovery must identify current work before discovering
+    # requirements. Explicit selections keep their existing validation semantics.
+    if not args.requirement:
+        active_id = load_index(repo).get("active_work")
+        active = load_work(repo, active_id) if active_id else None
+        if active and active.get("status") == "active":
+            from scripts.verification_setup import configured_scripts
+            print(json.dumps({
+                "ok": False, "error": "WORK_ITEM_ALREADY_ACTIVE",
+                "work_item": work_summary(active),
+                "next": f"cao next --work {active_id}",
+                "next_action": current_work_action(repo, active),
+                "verification_commands": configured_scripts(config(repo)),
+                "reason": "Continue the existing Work. Select a requirement explicitly for a new request; current input has not been rebound.",
+            }, ensure_ascii=False, indent=2))
+            return 2
     if args.sdd_provider:
         detected = detect_sdd(repo, args.sdd_provider)
         if not detected["installed"]:
@@ -155,6 +173,7 @@ def _prepare_start(args: argparse.Namespace):
         raise ValueError("LIFECYCLE_CONTRACT_UNSUPPORTED")
     work = existing or {
         "version": 1,
+        "orchestration_policy": config(repo).get("orchestration_policy", "provider-owned-v1"),
         "lifecycle_contract": config(repo).get("lifecycle_contract", 2),
         "id": wid,
         "title": args.title or p.stem,
@@ -170,6 +189,11 @@ def _prepare_start(args: argparse.Namespace):
         "verification": None,
         "created_at": now(),
     }
+    from scripts.request_binding import select_source, record_binding
+    if is_new_work or getattr(args, 'request_source', None):
+        selected_source = select_source(repo, requirement_evidence(repo, p), getattr(args, 'request_source', None),
+                                        host_session_identity(getattr(args, 'host', None)), work=work)
+        record_binding(work, selected_source)
     if active_to_suspend is None and _activation_denied(repo, wid):
         return 2
     work["status"] = "active"
@@ -268,7 +292,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         if work is None:
             raise RuntimeError("WORK_ITEM_NOT_FOUND")
         current = current_work_action(repo, work)
-        consume_request(repo, work['id'])
+        consume_request(repo, work['id'], source_id=(work.get('request_binding') or {}).get('source_id'), require_match=True)
         summary = work_summary(work)
         summary["next_action"] = current
         out = {"ok": True, "action": "VERIFICATION_SETUP" if current.get("stage") == "verification_setup" else "ASSESS_PATH", "work_item": summary, "next_action": current,
@@ -301,7 +325,11 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 @locked_command
 def cmd_status(args: argparse.Namespace) -> int:
-    repo = repo_root(args.repo); ensure_initialized(repo)
+    repo = repo_root(args.repo)
+    child_result = emit_child_query(repo, args)
+    if child_result is not None:
+        return child_result
+    ensure_initialized(repo)
     index = load_index(repo)
     wid = args.work or index.get("active_work")
     work = load_work(repo, wid) if wid else None
@@ -332,7 +360,11 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 @locked_command
 def cmd_next(args: argparse.Namespace) -> int:
-    repo = repo_root(args.repo); ensure_initialized(repo)
+    repo = repo_root(args.repo)
+    child_result = emit_child_query(repo, args, include_action=True)
+    if child_result is not None:
+        return child_result
+    ensure_initialized(repo)
     index = load_index(repo); work = load_work(repo, args.work or index.get("active_work")) if (args.work or index.get("active_work")) else None
     current = current_work_action(repo, work)
     if work and current.get('owner') != 'project' and restart_state(repo, detect_current_host())["ready"] and reconcile_native_sdd_state(repo, work):
@@ -356,6 +388,12 @@ def cmd_checkpoint(args: argparse.Namespace) -> int:
     index = load_index(repo); wid = args.work or index.get("active_work"); work = load_work(repo, wid) if wid else None
     if not work or work.get("status") not in {"active", "suspended"}:
         print(json.dumps({"ok": False, "error": "NO_ACTIVE_WORK_ITEM"}, ensure_ascii=False, indent=2)); return 2
+    from scripts.checkpoint_records import prior, enqueue
+    args.event_id = getattr(args, 'event_id', None) or new_id('checkpoint')
+    if prior(repo, work, args):
+        print(json.dumps({'ok': True, 'status': 'unchanged', 'event_id': args.event_id,
+                          'work_item': work_summary(work)}, ensure_ascii=False))
+        return 0
     previous = json.loads(json.dumps({"execution": work.get("execution"), "resume": work.get("resume")}))
     from scripts.coordination_items import update as update_items
     update_items(work, args)
@@ -375,15 +413,19 @@ def cmd_checkpoint(args: argparse.Namespace) -> int:
         work.setdefault("resume", {}).setdefault("pending", []).append(args.pending)
     from scripts.runtime_store import queue_record
     current = {"execution": work.get("execution"), "resume": work.get("resume")}
-    if previous != current:
-        queue_record(repo, work, "checkpoint.recorded", {
-            "execution": work.get("execution"), "summary": args.summary,
-            "completed": args.completed, "pending": args.pending, "session_id": args.session})
+    if previous != current or getattr(args, 'event_id', None):
+        enqueue(repo, work, args)
     work.setdefault("resume", {})["last_checkpoint_at"] = now()
-    save_work(repo, work)
+    try:
+        save_work(repo, work)
+    except OSError as exc:
+        print(json.dumps({'ok': False, 'error': 'CHECKPOINT_RECORDING_FAILED', 'detail': str(exc),
+                          'event_id': args.event_id, 'completion_certified': False,
+                          'next': 'Restore coordination storage, then retry the same checkpoint arguments with --event-id ' + args.event_id}))
+        return 2
     if args.session:
         touch_session(repo, args.session, "checkpoint", work, host=args.host)
-    print(json.dumps({"ok": True, "work_item": work_summary(work), "next": work.get("execution", {}).get("next_action")}, ensure_ascii=False, indent=2)); return 0
+    print(json.dumps({"ok": True, "event_id": args.event_id, "work_item": work_summary(work), "next": work.get("execution", {}).get("next_action")}, ensure_ascii=False, indent=2)); return 0
 
 
 @locked_command
@@ -731,9 +773,27 @@ def _completion_blocked(repo: Path, work: dict[str, Any] | None, c: dict[str, An
     print(json.dumps(record_denial(repo, work, "done", blocked), ensure_ascii=False, indent=2)); return 2
 
 
+def _already_completed(work: dict[str, Any]) -> int:
+    print(json.dumps({
+        "ok": True,
+        "status": "already_completed",
+        "work_item": work_summary(work),
+        "completion_result": work.get("completion_result"),
+        "completed_at": work.get("completed_at"),
+    }, ensure_ascii=False, indent=2)); return 0
+
+
 def cmd_done(args: argparse.Namespace) -> int:
     repo = repo_root(args.repo); ensure_initialized(repo)
-    with repo_transaction(repo):
+    with repo_transaction(repo, owner_metadata=False):
+        # A terminal acknowledgement must not repair indexes or drain outboxes.
+        if args.work:
+            try:
+                terminal = read_work_readonly(repo, args.work)
+            except FileNotFoundError:
+                terminal = None
+            if terminal and terminal.get("status") == "completed":
+                return _already_completed(terminal)
         index = load_index(repo)
         wid = args.work or index.get("active_work")
         work = load_work(repo, wid) if wid else None
@@ -746,7 +806,13 @@ def cmd_done(args: argparse.Namespace) -> int:
     if transition is not None and transition["exit_code"] != 0:
         print(json.dumps({"ok": False, "error": "SDD_TRANSITION_FAILED", "transition": transition}, ensure_ascii=False, indent=2)); return 1
     # Native transitions can change both state and freshness. Judge again before closing.
-    with repo_transaction(repo):
+    with repo_transaction(repo, owner_metadata=False):
+        try:
+            terminal = read_work_readonly(repo, wid)
+        except FileNotFoundError:
+            terminal = None
+        if terminal and terminal.get("status") == "completed":
+            return _already_completed(terminal)
         work = load_work(repo, wid)
         if work and work.get("status") == "active":
             observe_plan_scope(repo, work)
@@ -763,7 +829,8 @@ def cmd_done(args: argparse.Namespace) -> int:
         from scripts.project_knowledge import collect_nonblocking
         work['knowledge_collection'] = collect_nonblocking(repo, work)
         save_work(repo, work)
-        print(json.dumps({"ok": True, "knowledge_collection": work['knowledge_collection'], "status": "completed", "work_item": work_summary(work), "sdd_transition": transition}, ensure_ascii=False, indent=2)); return 0
+        from scripts.sdd_review_records import status as review_status
+        print(json.dumps({"ok": True, "knowledge_collection": work['knowledge_collection'], "status": "completed", "work_item": work_summary(work), "sdd_transition": transition, "review_records": review_status(repo, work)}, ensure_ascii=False, indent=2)); return 0
 
 
 def cmd_context(args: argparse.Namespace) -> int:

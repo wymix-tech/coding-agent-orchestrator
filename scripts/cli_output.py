@@ -114,12 +114,13 @@ def bound_agent_output(value):
                 result[key] = original[:256] if isinstance(original, str) else {'omitted': True}
                 result[key + '_truncated'] = True
         from scripts.review_guidance import launcher_argv
-        work_item = value.get('work_item')
+        work = value.get('work') if isinstance(value.get('work'), dict) else {}
+        work_item = value.get('work_item') or work.get('work_item') or work
         work_id = value.get('work_id') or (work_item.get('id') if isinstance(work_item, dict) else None)
-        inspect = launcher_argv() + ['status']
+        inspect = launcher_argv() + ['next']
         if isinstance(work_id, str) and len(work_id.encode('utf-8')) < 1024:
+            result['work_id'] = work_id
             inspect.extend(['--work', work_id])
-        inspect.append('--full-json')
         original_commands = value.get('next_commands')
         if original_commands and json_bytes(original_commands) + json_bytes(result) < AGENT_OUTPUT_BYTES - 1024:
             result['next_commands'] = original_commands
@@ -137,8 +138,37 @@ def bound_agent_output(value):
     return value
 
 
+def list_view(value):
+    """Presentation only: retain internal summaries for indexing and full JSON."""
+    from scripts.review_guidance import launcher_argv
+    rows = value['work_items']
+    active = value.get('active_work')
+    projected = []
+    for row in rows:
+        route = row.get('native_route') or {}
+        projected.append({key: row.get(key) for key in ('id', 'title', 'status', 'step', 'verification')})
+        projected[-1]['title'] = str(row.get('title') or '')[:240]
+        projected[-1].update(profile=row.get('execution_profile'),
+                             route={key: route.get(key) for key in ('id', 'route', 'build_route')},
+                             blocker_count=len(row.get('blockers') or []),
+                             next_commands=[{'argv': launcher_argv() + ['next', '--work', row['id']]}])
+    # Prioritize the active identity before filling the bounded transport.
+    projected.sort(key=lambda row: row['id'] != active)
+    result = {**value, 'work_items': [], 'work_items_total': len(rows), 'work_items_truncated': len(rows)}
+    result['next_commands'] = projected[0]['next_commands'] if projected else []
+    for row in projected:
+        candidate = {**result, 'work_items': result['work_items'] + [row]}
+        if json_bytes(candidate) > AGENT_OUTPUT_BYTES - 1024:
+            break
+        result['work_items'].append(row)
+        result['work_items_truncated'] -= 1
+    return result
+
+
 def agent_view(value):
     """Bound navigation output; full machine JSON remains explicitly available."""
+    if isinstance(value, dict) and isinstance(value.get('work_items'), list):
+        value = list_view(value)
     history_keys = {'native_review_history', 'route_history', 'completion_evidence_history', 'lifecycle_migrations',
                     'review_protocol_migrations', 'handoff_history', 'history'}
     manifests = {'product', 'native_sources', 'native_dependencies', 'files', 'domains', 'inputs', 'provenance'}

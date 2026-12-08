@@ -16,13 +16,7 @@ not the repair loop. Host observations record failures without certifying result
 Project baseline changes still require their existing review/reanchor; ordinary
 product edits and generated build output do not change the verification standard.
 
-For a BMAD Work still in native ready/in-progress with no review tickets,
-`NATIVE_IMPLEMENTATION_CONTINUE` follows the installed Implement step. Finish
-implementation and native checks, then explicitly prepare reviewers at the native
-Review step. SPEC binding and design-document creation do not start code review.
-Missing review remains a completion blocker: `verify` and `done` never treat this
-navigation action as passed evidence. Once review starts, collect and classify
-every active layer before patches; stale evidence follows its existing recovery.
+SDD and Host own review execution. In the main session announce planned metadata and record actual results using [SDD review records](sdd-review-records.md). Review status never grants or blocks CAO execution, repair, verification or completion.
 
 ## Execute
 
@@ -233,20 +227,10 @@ an exclusion list: all files covered by the aggregate remain fingerprinted.
 
 ## Protocol upgrades and bounded navigation
 
-Existing completed Work remains historical. For active old review tickets, inspect
-`cao sdd review migrate --check`, then apply with `--apply` when the original frozen
-manifest and finding identities are intact. This upgrades future resolution
-requirements, preserves tickets/judgments and records a checkpoint. It never
-certifies past context isolation. `--rollback <migration-id>` is allowed only while
-the review state still exactly matches the upgrade; later progress cannot be lost.
-
-Pi shell tools inherit agent navigation output. `--agent-json` requests that view
-elsewhere; `--full-json` retains the complete machine schema. `--compact-json`
-keeps its existing behavior. Errors, readiness, blocker actions and exit status are
-preserved. Raw findings/drafts, host events and explicit history queries retain
-full data. Use `review status --history --limit <count>` for prior rounds. The native
-working diff can be refreshed after patches; keep the per-ticket reviewer diff
-immutable and use the separate `native_diff_file` for subsequent working copies.
+Existing completed Work remains historical. Preview `cao sdd review migrate --check`
+and apply with `--apply`. This backs up the original Work and marks the coordinator
+records policy; it preserves native reviews and incomplete legacy history without
+reopening completed Work. `cao sdd review status` shows descriptive history.
 
 ### Generated build and report outputs
 
@@ -261,20 +245,7 @@ runtime state or deleting reports to work around a gate.
 
 ### Preserve review and execution history
 
-A generated review prompt names the frozen diff and the layer's authorized
-inputs. Use it verbatim. Resume the same bound reviewer for missing reads; after
-reading and rechecking, return the complete findings again. A read confirmation
-is not a findings report. CAO retains observed output events, so an acknowledgement
-does not erase a previous qualified result. Select an explicit collected source
-when several qualified results differ; changing the source requires new judgments.
-
-After classifying every layer, create `cao sdd review resolution-draft --layer
-<layer>`. The full draft includes frozen classifications and current file/execution
-catalogs. Fill `resolutions` with repair explanations, `changes[].sha256`, and
-assertion/result/evidence references. Preserve classification explanations in
-`findings[].evidence`. Use the returned route-specific submit command. Run
-`cao sdd review report-check --layer <layer> --report <report>` for a read-only
-check against the same submission contract, with exact field diagnostics.
+SDD and Host own review execution. In the main session announce planned metadata and record actual results using [SDD review records](sdd-review-records.md). Review status never grants or blocks CAO execution, repair, verification or completion.
 
 Each `lifecycle execute` saves immutable bytes at `execution.canonical_report`.
 The `--report` path is a request selector: an existing known report file stays
@@ -283,14 +254,8 @@ selector to the latest execution. Inspect the canonical path for its actual byte
 New unregistered occupied files cannot be converted into excluded report outputs;
 choose a fresh path. A later failure or unknown execution still blocks completion.
 
-SDD done and review passed are distinct obligations. Legal finalization metadata
-requires refreshing completion evidence when its full source changes, while an
-unchanged product, frozen intent and review contract retain the review identity.
-If only repair proof is stale, use the diagnostic's `resolution-draft --refresh`
-path, capture current verification and submit the separate refresh report. Multiple
-layers may be repaired in turn without restarting their reviewers. Code, intent,
-constraint changes and damaged original findings still require their applicable
-review recovery; an evidence refresh never grants approval or completion itself.
+SDD owns review conclusions. Completion evidence remains tied to the actual native
+source and technical execution; review records never require a rerun or rebind.
 
 Unfinished host checks remain blocking even if another check finishes. Inspect
 unknown effects before explicitly using `lifecycle execute --retry-of <run-id>`.
@@ -300,15 +265,7 @@ sequence numbers so a late failure cannot be hidden by an earlier success.
 
 ### Declare custom review reports and explain stale executions
 
-Use the paths returned by review commands. `resolution-draft --output <path>`
-registers a custom JSON output in the current layer bundle before creating it.
-Edits to that registered report do not change product inputs. Unknown bundle
-files and real configuration remain inputs. Check/submit never register a file
-as a side effect. For a valid existing custom report, `report-prepare --layer
-<layer> --output <path> --adopt` explicitly checks its current ticket/source and
-frozen judgments before registration; it does not certify tests or verdicts.
-Adoption can change the old boundary once, requiring affected evidence to be
-refreshed. Existing receipts remain immutable.
+SDD and Host own review execution. In the main session announce planned metadata and record actual results using [SDD review records](sdd-review-records.md). Review status never grants or blocks CAO execution, repair, verification or completion.
 
 `lifecycle executions` explains why a result is not fresh: no recorded source,
 changed report bytes, changed inputs, generation policy, or latest failed/unknown
@@ -322,3 +279,10 @@ change can reuse its already admitted command and bind new canonical output;
 do not append a different test invocation to the SPEC merely to capture an
 existing project check. New commands still require the original declaration
 policy. Guidance and preflight never overwrite old execution identities.
+
+## Orchestration policy is separate from lifecycle contract
+
+`provider-owned-v1` changes execution coordination, not historical evidence interpretation.
+New Work uses it by default. Keep contract migration separate from explicit orchestration
+migration; see [policy upgrades](orchestration-policy.md). Native report mappings and managed
+immutable judgments are described in [report guidance](native-report-drafts.md).

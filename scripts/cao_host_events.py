@@ -40,6 +40,7 @@ from scripts.cao_sessions import (
 )
 from scripts.cao_snapshot import code_snapshot, verification_snapshot
 from scripts.cao_tool_policy import (
+    FILE_EDIT_TOOLS,
     SHELL_TOOLS,
     _collect_values_for_keys,
     _event_key,
@@ -131,41 +132,23 @@ def host_event(args: argparse.Namespace) -> int:
         bound_work = (known_session or parent_session or {}).get('work_item_id')
         if bound_work:
             work = load_work(repo, bound_work)
-    review_launch = False
-    if event == 'pre_tool' and work:
-        from scripts.review_packages import launch_guard, review_launch_request
-        launch_error = launch_guard(repo, work, raw, session=known_session, reserve=False)
-        if launch_error:
-            print(json.dumps(native_hook_output(args.host, event, {'decision': 'deny', 'reason': launch_error}), ensure_ascii=False))
-            return 0
-        review_launch = review_launch_request(repo, raw)
-        if review_launch and not known_session:
-            print(json.dumps(native_hook_output(args.host, event, {'decision': 'deny', 'reason':
-                'NATIVE_REVIEW_COORDINATOR_UNOBSERVED: initialize the host session through its CAO '
-                'session_start/prompt_submit adapter before launching reviewers; a launch needs an observed coordinator.'}), ensure_ascii=False))
-            return 0
-    if event == 'pre_tool' and known_session and work:
-        from scripts.review_packages import guard as review_context_guard
-        try:
-            context_error = review_context_guard(repo, work, known_session, raw)
-        except (ValueError, OSError, KeyError) as exc:
-            context_error = str(exc)
-        if context_error:
-            print(json.dumps(native_hook_output(args.host, event, {'decision': 'deny', 'reason': context_error}), ensure_ascii=False))
-            return 0
-    if event == 'pre_tool' and (inspection_tool(repo, raw) or review_launch):
-        # Evidence calculation can fail on a broken output declaration. Reads,
-        # parent communication and CAO's own guarded commands must still reach
-        # their tools; none of these can grant completion or source-write rights.
+    from scripts.implementation_handoff import launch_request as implementation_launch_request
+    implementation_launch = event == 'pre_tool' and implementation_launch_request(repo, work, raw)
+    # Delegation belongs to the Host/SDD. Only a recognized implementation
+    # assignment enters CAO's implementation handoff contract.
+    delegation = _event_key(raw, 'tool_name', 'toolName', 'tool', 'name').lower() in {
+        'subagent', 'agent', 'task', 'spawn_agent', 'parallel', 'dispatch_agent'}
+    if event == 'pre_tool' and not implementation_launch and (inspection_tool(repo, raw) or delegation):
         result = {'decision': 'allow'}
-        if review_launch:
-            # A frozen registered reviewer task is a control action, even if
-            # its plugin calls the prompt field "content". Reserve only after
-            # context checks and the final decision to allow this invocation.
-            launch_error = launch_guard(repo, work, raw, session=known_session)
-            if launch_error:
-                print(json.dumps(native_hook_output(args.host, event, {'decision': 'deny', 'reason': launch_error}), ensure_ascii=False))
-                return 0
+        from scripts.orchestration_policy import enabled as provider_owned
+        if delegation and work and provider_owned(work):
+            from scripts.runtime_conflicts import write_permission
+            launch_session = dict(known_session or {})
+            if raw.get('parent_tool_call_id'):
+                launch_session['parent_tool_call_id'] = raw['parent_tool_call_id']
+            allowed = write_permission(repo, work, raw, session=launch_session)
+            if not allowed['ready']:
+                result = {'decision': 'deny', 'reason': allowed['reason'] + ': ' + allowed['next']}
         diagnostic = observe_runtime(repo, work, raw, args.host, candidate_id, event, result)
         if diagnostic:
             result['diagnostic'] = diagnostic
@@ -173,7 +156,7 @@ def host_event(args: argparse.Namespace) -> int:
         return 0
     from scripts.project_verification import project_prerequisite
     pending_project = project_prerequisite(repo, work) if work and work.get('status') != 'completed' else None
-    if work and not pending_project and restart_state(repo, args.host)["ready"] and event in {"session_start", "subagent_start", "prompt_submit", "pre_tool", "stop", "turn_end", "before_settle"}:
+    if work and not pending_project and restart_state(repo, args.host)["ready"] and event in {"session_start", "subagent_start", "prompt_submit", "pre_tool", "stop", "turn_end", "before_settle", "after_compact"}:
         # Refresh before exposing context or writing a handoff, including edits
         # performed outside this host. Derived observations never reanchor input hashes.
         reconcile_native_sdd_state(repo, work)
@@ -208,8 +191,7 @@ def host_event(args: argparse.Namespace) -> int:
                 result['reason'] = (result.get('reason', '') +
                     ' SHELL_EFFECT_UNKNOWN: CAO cannot prove this shell command is read-only; '
                     'this does not establish that a product patch was attempted. '
-                    'For file inspection use the direct read tool; for review evidence use '
-                    '`cao sdd review diagnose --layer <layer>`. Resolve the reported gate before '
+                    'For file inspection use the direct read tool. Resolve the reported product or state protection condition before '
                     'running commands with unknown effects.')
         observed_work = work
         if kind == "subagent":
@@ -217,14 +199,23 @@ def host_event(args: argparse.Namespace) -> int:
             parent = load_session(repo, parent_ref, host=args.host) if parent_ref else None
             bound = (parent or {}).get("work_item_id")
             observed_work = load_work(repo, bound) if bound else None
+        diagnostic = observe_runtime(repo, observed_work, raw, args.host, host_session_id, event, result)
+        if diagnostic:
+            result["diagnostic"] = diagnostic
         try:
             from scripts.native_host_execution import observe as observe_native_execution
             observe_native_execution(repo, observed_work, session, raw, args.host, event, result.get('decision'))
         except (ValueError, OSError, KeyError, RuntimeError):
             result['diagnostic'] = 'NATIVE_HOST_EXECUTION_CAPTURE_UNAVAILABLE: preserve native output or use cao lifecycle execute'
-        diagnostic = observe_runtime(repo, observed_work, raw, args.host, host_session_id, event, result)
-        if diagnostic:
-            result["diagnostic"] = diagnostic
+        if work and session and event in {'session_start', 'prompt_submit', 'turn_end', 'stop', 'before_settle', 'subagent_stop', 'after_compact'}:
+            from scripts.implementation_recovery import summary as recovery_summary, render as render_recovery
+            try:
+                recovery = recovery_summary(repo, work, session)
+                if recovery:
+                    result['recovery'] = recovery
+                    result['additional_context'] = (result.get('additional_context', '') + '\n' + render_recovery(recovery)).strip()
+            except (ValueError, OSError, KeyError, RuntimeError):
+                result['diagnostic'] = 'IMPLEMENTATION_RECOVERY_UNAVAILABLE: inspect actual files and runtime observations; no retry or completion was authorized.'
         if not host_session_id:
             result["diagnostic"] = "CAO_SESSION_ID_MISSING: no distinct native session ID; lifecycle tracking skipped"
             if args.host != "pi":
@@ -243,6 +234,10 @@ def host_event(args: argparse.Namespace) -> int:
         else:
             session = update_session_event(repo, host_session_id, args.host, event, None if pending_project else work, kind=kind, parent_session_id=parent_id)
 
+    if session and kind == 'subagent' and isinstance(raw.get('parent_tool_call_id'), str):
+        from scripts.cao_sessions import save_session
+        session['parent_tool_call_id'] = raw['parent_tool_call_id']
+        save_session(repo, session)
     if session:
         observed_model = raw.get('model')
         if isinstance(observed_model, str) and observed_model:
@@ -258,19 +253,32 @@ def host_event(args: argparse.Namespace) -> int:
             save_session(repo, session)
 
     if session:
-        if event == 'prompt_submit' and kind == 'primary':
-            from scripts.cao_sessions import save_session
-            session['review_launch_calls'] = 0
-            save_session(repo, session)
-        from scripts.review_observation import observe as observe_review_task
-        observe_review_task(repo, work, session, raw, event)
+        from scripts.implementation_handoff import observe as observe_implementation_handoff
+        observe_implementation_handoff(repo, work, session, raw, event)
+        if event in {'turn_end', 'stop', 'before_settle'}:
+            from scripts.implementation_recovery import observe_outcome
+            observe_outcome(repo, session, raw)
 
-    if event == 'prompt_submit' and kind == 'primary' and (repo / CONFIG_REL).exists():
+    if event == 'prompt_submit' and not raw.get('prompt_is_context') and kind == 'primary' and (repo / CONFIG_REL).exists():
         from scripts.project_sources import observe_prompt
-        observe_prompt(repo, raw.get('prompt'), args.host, host_session_id)
+        source_id = observe_prompt(repo, raw.get('prompt'), args.host, host_session_id)
+        if source_id and session:
+            from scripts.cao_sessions import save_session
+            session['latest_user_source'] = source_id
+            turn = raw.get('user_turn_id')
+            if not turn or turn != session.get('user_turn_id'):
+                session.pop('execution_intent', None)
+                session['pending_question'] = False
+                session['user_turn_id'] = turn if isinstance(turn, str) and 0 < len(turn) <= 128 else None
+                session['turn_start_route_id'] = (((work or {}).get('sdd') or {}).get('route_decision') or {}).get('id')
+            save_session(repo, session)
 
-    if event == 'prompt_submit' and not work and kind == 'primary' and (repo / CONFIG_REL).exists():
-        capture_request(repo, raw.get('prompt'), args.host, host_session_id)
+    if event == 'prompt_submit' and not raw.get('prompt_is_context') and not work and kind == 'primary' and (repo / CONFIG_REL).exists():
+        from scripts.cao_providers import sdd_status
+        selected = sdd_status(repo).get('selected_status') or {}
+        if not selected.get('healthy') or not restart_state(repo, args.host)['ready']:
+            capture_request(repo, raw.get('prompt'), args.host, host_session_id,
+                            source_id=(session or {}).get('latest_user_source'), installation=True)
 
     restart = restart_state(repo, args.host)
     if not restart["ready"] and event not in {"session_end", "subagent_stop"}:
@@ -282,26 +290,54 @@ def host_event(args: argparse.Namespace) -> int:
 
     if event in {"pre_tool", "post_tool"} and kind == "primary":
         from scripts.project_sources import observe_question
-        observe_question(repo, raw, event, args.host, host_session_id)
+        answered = observe_question(repo, raw, event, args.host, host_session_id)
+        if answered and session and session.get('pending_question_call_id') == _event_key(raw, 'toolCallId', 'tool_call_id', 'tool_use_id'):
+            from scripts.cao_sessions import save_session
+            session['pending_question'] = False
+            session.pop('execution_intent', None)
+            save_session(repo, session)
+
+    if event == 'input_invalidated':
+        if session:
+            from scripts.cao_sessions import save_session
+            for field in ('execution_intent', 'latest_user_source', 'user_turn_id'):
+                session.pop(field, None)
+            save_session(repo, session)
+        return respond({'decision': 'allow'})
+
+    if event == "after_compact":
+        if session and raw.get('user_turn_id') and raw.get('user_turn_id') == session.get('user_turn_id'):
+            from scripts.cao_sessions import save_session
+            session['compacted_turn_id'] = session['user_turn_id']
+            save_session(repo, session)
+        if kind == 'subagent':
+            return respond({'decision': 'allow', 'additional_context':
+                'Resume only the assigned native task and its supplied inputs; preserve independent review context.'})
+        from scripts.cao_guidance import recovery_context
+        return respond({'decision': 'allow', 'additional_context': recovery_context(repo, work)})
 
     if event in {"session_start", "subagent_start"}:
         if kind == "primary":
             expose_approval_context(repo, work, args.host, host_session_id)
         context = ('Follow only your assigned native task and its supplied input paths. Do not load coordinator context, other review layers or historical findings.'
                    if kind == 'subagent' else render_context(repo, work, session_id=host_session_id, host=args.host))
-        if kind == 'subagent' and work and not (session or {}).get('review_ticket'):
+        from scripts.orchestration_policy import enabled as provider_owned
+        if kind == 'subagent' and work and not provider_owned(work) and (session or {}).get('implementation_binding'):
             context += ('\nContinue only the assigned native step in the current Work. '
                         'An implementation child works from the approved SPEC; do not restart '
                         'intake or re-register the coordinator\'s workflow execution. '
                         'Native compile/test failures stay inside SDD implementation: repair, '
                         'rerun and report actual results; do not claim CAO verification or completion.')
+        if kind == 'subagent':
+            from scripts.implementation_handoff import bound_context
+            context += bound_context(repo, work, session)
         result = {"decision": "allow", "additional_context": context}
         if host_session_id:
             result["session_id"] = host_session_id
         return respond(result)
 
     if event == "prompt_submit":
-        if work and kind == "primary":
+        if work and kind == "primary" and not raw.get("prompt_is_context"):
             review = None
             if work.get("verification_review"):
                 try:
@@ -321,16 +357,35 @@ def host_event(args: argparse.Namespace) -> int:
                 save_work(repo, work)
                 reconcile_native_sdd_state(repo, work)
             expose_approval_context(repo, work, args.host, host_session_id)
-        return respond({"decision": "allow", "additional_context": ('Follow only the exact assigned native task and supplied input paths; preserve independent review context.' if kind == 'subagent' else render_context(repo, work, session_id=host_session_id, host=args.host))})
+        context = ('Follow only the exact assigned native task and supplied input paths; preserve independent review context.'
+                   if kind == 'subagent' else render_context(repo, work, session_id=host_session_id, host=args.host))
+        if kind == 'subagent':
+            from scripts.implementation_handoff import bound_context
+            context += bound_context(repo, work, session)
+        if kind == 'primary' and (session or {}).get('latest_user_source'):
+            context += '\nObserved current user input: ' + session['latest_user_source'] + '. This is evidence of input, not approval.'
+            if work and work.get('status') == 'active':
+                from scripts.verification_setup import configured_scripts
+                context += (' Continue the current Work using its Next Action above; refresh with `cao next`. '
+                            'A new development request requires explicit requirement selection and request binding; '
+                            'do not automatically bind this input to the current Work. '
+                            'Reuse configured verification entrypoints, preserving their project environment: '
+                            + json.dumps(configured_scripts(config(repo)), ensure_ascii=False))
+            else:
+                context += ' Select the actual development request with cao start --request-source <id>.'
+        return respond({'decision': 'allow', 'additional_context': context})
 
     if event == "pre_tool":
-        if work and session and session.get('review_ticket'):
-            layer = session['review_ticket']['layer']
-            run = (work.get('sdd', {}).get('native_reviews') or {}).get(layer) or {}
-            if (run.get('execution_binding') or {}).get('session_id') != session['id']:
-                return respond({'decision': 'deny', 'reason':
-                    'NATIVE_REVIEW_EXECUTION_UNBOUND: host startup binding must succeed before inspection; '
-                    'coordinator should run cao sdd review diagnose --layer ' + layer})
+        if implementation_launch:
+            from scripts.implementation_handoff import reserve_launch
+            state = reserve_launch(repo, work, session, raw)
+            return respond({'decision': 'allow'} if state['ready'] else {
+                'decision': 'deny', 'reason': state['reason'] + ': ' + state['next']})
+        if session and _event_key(raw, 'tool_name', 'toolName', 'tool') == 'ask_user_question':
+            from scripts.cao_sessions import save_session
+            session['pending_question'] = True
+            session['pending_question_call_id'] = _event_key(raw, 'toolCallId', 'tool_call_id', 'tool_use_id')
+            save_session(repo, session)
         if work and kind == "primary":
             question_text = json.dumps(raw.get('tool_input') or raw.get('input') or raw.get('arguments') or {}, ensure_ascii=False).lower()
             baseline_question = '验证基线' in question_text or 'verification baseline' in question_text
@@ -351,8 +406,15 @@ def host_event(args: argparse.Namespace) -> int:
         verification_input_write = kind == 'primary' and writable_verification_input(repo, raw)
         from scripts.project_setup import writable_scaffold
         setup_repair = not work and kind == 'primary' and writable_scaffold(repo, raw)
+        analysis = tool_effect(raw, repo)
+        from scripts.project_architecture import writable_input as writable_architecture_input
+        file_edit = _event_key(raw, 'tool_name', 'toolname', 'tool', 'name').lower() in FILE_EDIT_TOOLS
+        architecture_input_write = (kind == 'primary' and file_edit and not analysis['diagnostics']
+                                    and bool(analysis['targets'])
+                                    and all(writable_architecture_input(repo, target)
+                                            for target in analysis['targets']))
         protected = write_targets_protected_state(repo, raw, work)
-        if protected and tool_is_mutating(raw) and not (setup_input_write or verification_input_write or setup_repair):
+        if protected and tool_is_mutating(raw) and not (setup_input_write or verification_input_write or setup_repair or architecture_input_write):
             result = {
                 "decision": "deny",
                 "reason": (
@@ -361,13 +423,18 @@ def host_event(args: argparse.Namespace) -> int:
                 ),
             }
             return respond(result)
-        analysis = tool_effect(raw, repo)
         route_input_write = (not analysis["diagnostics"] and bool(analysis["targets"])
                              and all(writable_input(repo, target, work) for target in analysis["targets"]))
-        from scripts.native_loopback import rollback_write
-        native_write = (rollback_write(repo, work, raw) or route_input_write or write_targets_native_sdd_output(repo, raw)
+        native_write = (route_input_write or write_targets_native_sdd_output(repo, raw)
                         or native_intake_shell(repo, raw) or diagnostic_shell_write(repo, raw))
-        native_write = native_write or setup_input_write or setup_repair or verification_input_write
+        native_write = native_write or setup_input_write or setup_repair or verification_input_write or architecture_input_write
+        from scripts.orchestration_policy import enabled as provider_owned
+        if work and provider_owned(work) and tool_is_mutating(raw):
+            from scripts.runtime_conflicts import write_permission
+            allowed = write_permission(repo, work, raw, session=session)
+            if not allowed['ready']:
+                return respond({'decision': 'deny', 'reason': allowed['reason'] + ': ' + allowed['next'],
+                                'conflicts': allowed.get('conflicts', [])})
         if tool_is_mutating(raw) and not native_write:
             if not work or work.get("status") != "active":
                 advice_work = work
@@ -377,41 +444,30 @@ def host_event(args: argparse.Namespace) -> int:
                 instruction = startup['instruction'] if startup else work_intake_instruction(advice_work)
                 return respond({"decision": "deny", "reason": "CAO: no active Work; product writes are blocked. " + instruction})
             else:
-                from scripts.project_verification import project_prerequisite
-                project = project_prerequisite(repo, work)
-                scaffold = verification_scaffold_write(repo, raw)
-                setup_gate = bool(project and project['reason'] in {
-                    'VERIFICATION_BASELINE_REQUIRED', 'PROJECT_VERIFICATION_CHECK_REQUIRED'})
-                if project and not (setup_gate and scaffold):
-                    return respond({"decision": "deny", "reason": project["reason"] + ": " + project["instruction"]})
-                baseline = verification_baseline_state(repo, work)
-                if not baseline["ready"] and not scaffold:
-                    return respond({"decision": "deny", "reason": baseline["reason"] + ": " + baseline["next"]})
-                # Initial native setup may need tests before route assessment. Once
-                # review starts, tests share normal implementation rights.
-                reviews = (work.get('sdd') or {}).get('native_reviews') or {}
-                review_started = any(layer != '_contract' for layer in reviews)
-                if not (scaffold and not review_started):
-                    preflight = implementation_preflight(repo, work)
-                    if not preflight["ready"]:
-                        dependency = dependency_setup_advice(repo, raw)
-                        if dependency:
-                            return respond({"decision": "deny", "reason": dependency["reason"] + ": " + dependency["next"]})
-                        return respond({"decision": "deny", "reason": str(preflight["reason"]) + ": " + preflight["next"] + " " + scaffold_instruction()})
-                    capabilities = verification_capability_state(repo, work)
-                    if not capabilities['ready']:
-                        return respond({'decision': 'deny', 'reason': capabilities['reason'] + ': ' + capabilities['next']})
-                    implementation = implementation_write_guard(repo, work, raw, host_session_id, kind)
-                    if not implementation['ready']:
-                        return respond({'decision': 'deny', 'reason': implementation['reason'] + ': ' + implementation['next']})
-                from scripts.native_loopback import write_state as loopback_write_state
-                loopback_scope = loopback_write_state(repo, work, raw)
-                if not loopback_scope['ready']:
-                    return respond({'decision': 'deny', 'reason': loopback_scope['reason'] + ': ' + loopback_scope['next']})
-                # Tests and manifests share product review integrity/classification gates.
-                review_patches = dispatch_patch_state(repo, work, code_snapshot)
-                if not review_patches["ready"]:
-                    return respond({"decision": "deny", "reason": review_patches["reason"] + ": classify every active native layer before patching; use `cao sdd review diagnose --layer <layer>` for read-only evidence diagnostics, or `review recover` with the exact original message. Follow native loopback for intent/spec gaps."})
+                if not provider_owned(work):
+                    from scripts.project_verification import project_prerequisite
+                    project = project_prerequisite(repo, work)
+                    scaffold = verification_scaffold_write(repo, raw)
+                    setup_gate = bool(project and project['reason'] in {
+                        'VERIFICATION_BASELINE_REQUIRED', 'PROJECT_VERIFICATION_CHECK_REQUIRED'})
+                    if project and not (setup_gate and scaffold):
+                        return respond({"decision": "deny", "reason": project["reason"] + ": " + project["instruction"]})
+                    baseline = verification_baseline_state(repo, work)
+                    if not baseline["ready"] and not scaffold:
+                        return respond({"decision": "deny", "reason": baseline["reason"] + ": " + baseline["next"]})
+                    if not (scaffold and not (work.get('sdd') or {}).get('route_decision')):
+                        preflight = implementation_preflight(repo, work)
+                        if not preflight["ready"]:
+                            dependency = dependency_setup_advice(repo, raw)
+                            if dependency:
+                                return respond({"decision": "deny", "reason": dependency["reason"] + ": " + dependency["next"]})
+                            return respond({"decision": "deny", "reason": str(preflight["reason"]) + ": " + preflight["next"] + " " + scaffold_instruction()})
+                        capabilities = verification_capability_state(repo, work)
+                        if not capabilities['ready']:
+                            return respond({'decision': 'deny', 'reason': capabilities['reason'] + ': ' + capabilities['next']})
+                        implementation = implementation_write_guard(repo, work, raw, host_session_id, kind)
+                        if not implementation['ready']:
+                            return respond({'decision': 'deny', 'reason': implementation['reason'] + ': ' + implementation['next']})
                 path_state = path_assessment_state(repo, work)
                 if not path_state["ready"]:
                     next_step = path_assessment_instruction(work)
@@ -424,7 +480,7 @@ def host_event(args: argparse.Namespace) -> int:
                         result["additional_context"] = "CAO light reminder: " + (state.get("next") or state["reason"])
                 else:
                     workflow = ((work.get("sdd") or {}).get("workflow") or {})
-                    if not (workflow.get("execution") or {}).get("executed_at") and not (workflow.get("unverified") or {}).get("allowed"):
+                    if not provider_owned(work) and kind == 'primary' and not (workflow.get("execution") or {}).get("executed_at") and not (workflow.get("unverified") or {}).get("allowed"):
                         name = workflow.get("name") or "<native workflow>"
                         result["additional_context"] = (
                             f"CAO reminder: native SDD workflow `{name}` is selected but has NOT been executed. "
@@ -451,7 +507,7 @@ def host_event(args: argparse.Namespace) -> int:
 
     if event in {"post_tool", "file_changed"}:
         if work:
-            observe_implementation_read(repo, work, raw, host_session_id)
+            observe_implementation_read(repo, work, raw, host_session_id, args.host)
         if work and kind == "primary":
             review = None
             if work.get('verification_review'):
@@ -487,17 +543,25 @@ def host_event(args: argparse.Namespace) -> int:
     if event in {"session_end", "subagent_stop"}:
         if session and session.get("status") != "ended":
             if work and session.get("kind") != "subagent":
-                create_handoff(repo, work, host_session_id, args.host, reason=event)
+                create_handoff(repo, work, host_session_id, args.host, reason=event, source="host-observation")
             end_session(repo, host_session_id, args.host, reason=_event_key(raw, "reason") or event, event=event)
         return respond({"decision": "allow"})
 
     if event in {"stop", "turn_end", "before_settle", "before_compact", "before_transfer"}:
         if event != "before_settle" and work and session and session.get("kind") != "subagent":
-            create_handoff(repo, work, host_session_id, args.host, reason=event)
+            create_handoff(repo, work, host_session_id, args.host, reason=event, source="host-observation")
         result = {"decision": "allow"}
         if work and work.get("status") == "active":
             current = current_work_action(repo, work)
             result["additional_context"] = "CAO completion reminder: " + runtime_action_context(repo, work, current)
+            if event == 'before_settle' and session and args.host == 'pi' and raw.get('can_continue') is True:
+                from scripts.session_continuation import suggest, runtime_ready
+                correction = suggest(work, session, current, raw, runtime_ready=runtime_ready(repo, work))
+                if correction:
+                    from scripts.cao_sessions import save_session
+                    session['continued_turn_id'] = correction['turn_id']
+                    save_session(repo, session)
+                    result['continuation'] = correction
         return respond(result)
 
     return respond({"decision": "allow"})

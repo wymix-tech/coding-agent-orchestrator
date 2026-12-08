@@ -96,7 +96,12 @@ def requirement_files(repo: Path, cfg: dict[str, Any]) -> list[Path]:
     for pattern in patterns:
         for item in glob.glob(str(repo / pattern), recursive=True):
             p = Path(item)
-            if p.is_file() and not matches_any(rel(p, repo), sdd.get("exclude_globs") or []):
+            relative = rel(p, repo)
+            # Installed provider instructions are not product requirements.
+            # Explicit resolve_requirement paths intentionally bypass discovery.
+            installed = relative.startswith(("_bmad/", ".specify/templates/", ".specify/scripts/", ".specify/extensions/"))
+            if (p.is_file() and not installed and p.stem.casefold() != "readme"
+                    and not matches_any(relative, sdd.get("exclude_globs") or [])):
                 files.add(p.resolve())
     return sorted(files)
 

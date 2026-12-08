@@ -56,6 +56,8 @@ def record(repo, work, names, error, request=None):
         row['freshness'] = error.receipt_explanation
         row['diagnostics'] = getattr(error, 'diagnostics', [])
         row['next_commands'] = getattr(error, 'next_commands', [])
+    if getattr(error, 'gate_navigation', None):
+        row['gate_navigation'] = error.gate_navigation
     if request is not None:
         row['request'] = request
     work['sdd']['completion_binding_failure'] = row
@@ -85,4 +87,8 @@ def response(row):
             result[key] = row[key]
     if result.get('next_commands'):
         result['next'] = 'Follow the recorded execution recovery commands; preserve native intent, valid review and historical receipt identities.'
+    if row.get('gate_navigation'):
+        result['gate_navigation'] = row['gate_navigation']
+        result['next'] = row['gate_navigation']['next']
+        result['next_commands'] = row['gate_navigation']['next_commands']
     return result

@@ -48,11 +48,11 @@ python -m pip install .
 cao --help
 ```
 
-Keep this environment available when launching your agent. A source checkout also supports `./cao` or `python scripts/cao.py`; regular use can rely on the installed `cao` command.
+Keep this Python environment available when launching your agent. Each product runs its own `.agents/skills/coding-agent-orchestrator` runtime copy. External CLI calls forward to that copy before loading project logic; missing copies produce an installation diagnostic.
 
 ### 2. Initialize your product repository
 
-Run these commands in **the project you want CAO to manage**. This example uses Pi; replace `pi` with `claude-code` or `codex` for your actual host. Pi must already be on `PATH` for adapter registration.
+Run these commands in **the project you want CAO to manage**. This example uses Pi; replace `pi` with `claude-code` or `codex` for your actual host.
 
 ```bash
 cd /path/to/your-project
@@ -61,7 +61,11 @@ cao host status --host pi
 cao bootstrap --host pi
 ```
 
-`init` creates `.orchestrator/`, registers the selected host integration, and creates missing project instructions. It preserves existing instruction files. Inspect the reported adapter status; if a custom `AGENTS.md` or `CLAUDE.md` already exists, integrate the returned CAO entrypoint with your own instructions. Start or restart the host in this project to load its hooks.
+`init` installs the local runtime and creates `.orchestrator/`, registers the selected host integration, and creates missing project instructions. It preserves existing instruction files. Inspect the reported adapter status; if a custom `AGENTS.md` or `CLAUDE.md` already exists, integrate the returned CAO entrypoint with your own instructions. Start or restart the host in this project to load its hooks.
+
+Upgrade from a release or development checkout with `cao project-install --repo /path/to/project --host pi` to preview, then add `--apply`. This copies only runtime files and updates CAO-owned host registrations and instruction blocks. Conflicting local runtime edits require `--adopt`; the original copy is backed up and unknown files remain. Reload the Host once after the update.
+
+SDD owns review execution. In the main session, use `cao sdd review announce` before reviews and `cao sdd review record` afterward. Missing or negative records never block tools, verification or completion; real technical and native completion checks still apply. See [review records](references/sdd-review-records.md).
 
 ### 3. Select an SDD provider, then restart the host
 
@@ -307,8 +311,8 @@ This project is licensed under the [MIT License](LICENSE). The complete permissi
 
 SDD providers own functional code review. CAO verifies declared artifacts/processes
 and reuses current native evidence for matching gates. Use `cao conformance show/check`
-for obligations and blockers, and BMAD `cao sdd review prepare/import` for batch
-handoff and validation of existing native reports without duplicate review.
+for obligations and blockers. In the main session use `cao sdd review announce`
+and `cao sdd review record` for informational review metadata and results.
 
 Optional source-bound knowledge collection follows successful reviews and completion;
 collection failure never blocks completion. Use `cao knowledge list/collect/refresh`,
@@ -325,9 +329,9 @@ not a language whitelist. See [initialization](references/project-initialization
 `cao verification check --work <id>` trials an existing Work baseline without
 claiming formal verification or bypassing native review.
 
-New native review tickets bind the actual child task, layer and original output,
-not session order. New acceptance declarations require criterion-specific check
-receipts. Native Finalize remains required before `cao done`; CAO checks process
+SDD and Host own reviewers, prompts, models and repairs; CAO review records do not
+block execution or completion. Native acceptance evidence retains criterion-specific
+checks and real execution references. Native Finalize remains required before `cao done`; CAO checks process
 and evidence rather than adding another functional code review.
 
 
@@ -337,3 +341,11 @@ for built-in and custom templates. New initialization requires an accepted rule;
 Work bindings and resume context retain applicable rules and detect content changes.
 See [architecture selection, extension and migration](references/project-architecture.md)
 for setup and verification coverage, including Java import and flat-package checks.
+
+## Long tasks and policy upgrades
+
+New Work uses `provider-owned-v1`: execute the native workflow, checkpoint key progress,
+record review metadata/results, then bind evidence, run conformance and project verification,
+and close with `done`. Pause, task switching and recovery preserve progress and actual
+writer conflicts across Work. Historical Work remains legacy until explicitly migrated.
+See [policy upgrades and recovery](references/orchestration-policy.md).

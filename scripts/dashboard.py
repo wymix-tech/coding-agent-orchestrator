@@ -544,7 +544,9 @@ def build_dashboard_overview(repo: Path, stale_after_minutes: int = 30) -> dict[
         workflow = sdd.get("workflow") or {}
         exceptions = {key: workflow[field] for key, field in (("entry", "unverified"), ("execution_failure", "failure_exception"))
                       if workflow.get(field) and (field == "failure_exception" or workflow[field].get("allowed"))}
+        from scripts.sdd_review_records import status as review_status
         work_items.append({
+            'review_records': review_status(repo, work),
             "id": work["id"],
             "title": work.get("title") or work["id"],
             "status": work.get("status") or "unknown",

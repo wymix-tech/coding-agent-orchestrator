@@ -11,15 +11,29 @@ def outputs(repo, work):
         return set()
     records = [r for k, r in sdd.get('native_reviews', {}).items() if k != '_contract']
     records += [r['review'] for r in sdd.get('native_review_history', []) if isinstance(r.get('review'), dict)]
-    from scripts.review_report_registry import registered_outputs
-    result = registered_outputs(repo, work)
+    result = set()
     fixed = {'input-manifest.json', 'context-policy.json', 'reviewer-prompt.md', 'changes.diff', 'current-changes.diff',
              'dispatch.json', 'findings.md', 'findings.json',
              'recovered-original-message.txt', 'recovered-findings.md'}
     for run in records:
-        if not run.get('id') or not run.get('layer'):
+        if not isinstance(run, dict) or not run.get('id') or not run.get('layer'):
             continue
-        root = bundle_root(repo, work, run['layer'], run)
+        try:
+            root = bundle_root(repo, work, run['layer'], run)
+        except (ValueError, OSError):
+            continue
+        # Historical reports keep their narrow output boundary, but registry
+        # identities and versions no longer grant or deny execution authority.
+        registry = run.get('report_registry') or {}
+        for entry in registry.get('entries', []) if isinstance(registry, dict) else []:
+            if not isinstance(entry, dict) or not isinstance(entry.get('path'), str):
+                continue
+            try:
+                path = provider_artifact(repo, entry['path'], provider_output_dirs('bmad', repo))
+                if path.is_relative_to(root) and path.suffix.lower() in {'.md', '.json', '.txt', '.log'}:
+                    result.add(path.relative_to(repo).as_posix())
+            except (ValueError, OSError):
+                continue
         editable_legacy = {'report.json', 'resolution.json'} if not run.get('report_registry_version') else set()
         result.update((root / name).relative_to(repo).as_posix() for name in fixed | editable_legacy)
         if root.is_dir():

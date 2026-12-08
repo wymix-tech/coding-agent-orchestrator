@@ -30,6 +30,7 @@ class ProjectAcceptanceTests(unittest.TestCase):
         cfg = json.loads(path.read_text())
         cfg.pop('architecture_policy', None)  # pre-adoption project fixture
         cfg['lifecycle_contract'] = 1
+        cfg['orchestration_policy'] = 'legacy'
         path.write_text(json.dumps(cfg))
 
     def cli(self, *args, payload=None):

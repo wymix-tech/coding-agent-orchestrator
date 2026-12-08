@@ -271,6 +271,9 @@ def bmad_progress_observation(repo: Path, work: dict, plan: dict) -> dict:
 
 
 def native_route_state(repo: Path, work: dict) -> dict:
+    from scripts.orchestration_policy import enabled
+    if work and enabled(work):
+        return {'ready': True, 'state': 'informational', 'owner': 'provider'}
     sdd = work.get("sdd") or {}
     provider = sdd.get("provider")
     # Installed Build is an agent workflow with native routing and checkpoints.
@@ -297,7 +300,9 @@ def route_preparation_action(repo: Path, work: dict, state: dict) -> dict:
                         not workflow.get("name") and (work.get("path_assessment") or {}).get("profile") != "light")
     technology = (technology_instruction(command) if needs_technology
                   else "Inherit the accepted project background; do not ask for the stack again. Confirm authorization before a material stack change. ")
-    instruction = technology + (f"Read the complete installed Skill `{repo / skill['rel_path']}`; invoke `{skill['name']}` "
+    instruction = ("Only while this Work route is not ready: complete native planning, bind the SPEC and propose the route. "
+                   "After acceptance, reread the current action and continue native Implement when selected. "
+                   "This temporary restriction does not change the user development goal. ") + technology + (f"Read the complete installed Skill `{repo / skill['rel_path']}`; invoke `{skill['name']}` "
                    "and use its exact renderer only when required. Renderer success loads instructions, not completed execution. "
                    if skill else "Read the selected provider's installed native workflow instructions. ")
     if (work.get("path_assessment") or {}).get("profile") != "light" and not workflow.get("name"):
@@ -331,6 +336,9 @@ def route_preparation_action(repo: Path, work: dict, state: dict) -> dict:
 
 
 def implementation_preflight(repo: Path, work: dict) -> dict:
+    from scripts.orchestration_policy import enabled
+    if enabled(work):
+        return {"ready": True, "state": "provider_owned"}
     from scripts.cao_completion import completion_next_instruction, work_sdd_ready
     from scripts.cao_tool_policy import verification_baseline_state
 
@@ -353,7 +361,10 @@ def implementation_preflight(repo: Path, work: dict) -> dict:
     return {**route, "next": route_preparation_action(repo, work, route)["instruction"]} if not route["ready"] else route
 
 
-def observe_implementation_read(repo: Path, work: dict, raw: dict, session_id: str) -> None:
+def observe_implementation_read(repo: Path, work: dict, raw: dict, session_id: str, host: str | None = None) -> None:
+    from scripts.orchestration_policy import enabled
+    if enabled(work):
+        return
     from scripts.cao_tool_policy import _collect_path_strings, _collect_values_for_keys, _event_key
 
     if _event_key(raw, 'tool_name', 'toolname', 'name').lower() != 'read' or raw.get('isError'):
@@ -371,12 +382,28 @@ def observe_implementation_read(repo: Path, work: dict, raw: dict, session_id: s
     targets = _collect_path_strings(raw.get('input') or raw.get('tool_input') or {})
     if not any((Path(value) if Path(value).is_absolute() else repo / value).resolve() == source for value in targets):
         return
+    from scripts.cao_sessions import load_session
+    session = load_session(repo, session_id, host=host)
+    if not session or session.get('kind') != 'primary' or session.get('status') != 'active':
+        return  # Reading the coordinator's step cannot authorize an unassigned child.
     work['sdd']['implementation_preparation'] = {'contract': contract, 'route_id': work['sdd']['route_decision']['id'],
-                                               'session_id': session_id, 'observed_at': now()}
+                                               'session_id': session_id, 'host': session['host'], 'observed_at': now()}
     save_work(repo, work)
 
 
 def implementation_write_guard(repo: Path, work: dict, raw: dict, session_id: str, kind: str) -> dict:
+    from scripts.orchestration_policy import enabled
+    if enabled(work):
+        from scripts.runtime_conflicts import state
+        from scripts.cao_tool_policy import tool_write_targets
+        from scripts.path_guard import repo_file
+        targets = [repo_file(repo, path).relative_to(repo.resolve()).as_posix()
+                   for path in tool_write_targets(raw, repo)]
+        return state(repo, work, operation="write", targets=targets)
+    from scripts.implementation_handoff import initial_child_guard
+    child = initial_child_guard(repo, work, session_id, kind)
+    if child is not None:
+        return child
     state = implementation_state(repo, work)
     if state['ready']:
         return state
@@ -448,6 +475,23 @@ def ensure_verification_review(repo: Path, work: dict, cfg: dict) -> dict:
     return review
 
 
+def route_artifact_diagnostics(repo: Path, decision: dict) -> list:
+    from scripts.native_route import validate_artifact_context
+    diagnostics = []
+    for artifact in decision.get("required_artifacts", []):
+        diagnostics.extend(validate_artifact_context(repo, repo_file(repo, artifact["path"])))
+    return diagnostics
+
+
+def route_navigation(repo: Path, work: dict) -> dict:
+    """Recompute navigation after acceptance; route readiness grants no approval."""
+    from scripts.cao_guidance import agent_guidance, current_work_action
+    current = current_work_action(repo, work, check_completion=False)
+    diagnostics = route_artifact_diagnostics(repo, (work.get("sdd") or {}).get("route_decision") or {})
+    return {"diagnostics": diagnostics, "next_action": current, "guidance": agent_guidance(repo, work, next_action=current),
+            "next": current["instruction"]}
+
+
 @locked_command
 def cmd_sdd_route(args: argparse.Namespace) -> int:
     from scripts.cao_guidance import agent_guidance, current_work_action
@@ -480,7 +524,7 @@ def cmd_sdd_route(args: argparse.Namespace) -> int:
                                             provider_native_skills(repo, provider))
         if args.route_action == "check":
             print(json.dumps({"ok": True, "status": "validated", "declaration_path": rel(declaration, repo),
-                              "decision": decision, "next": "Declaration fields are valid; propose it to record the decision. Native approval and execution remain required."}, ensure_ascii=False)); return 0
+                              "decision": decision, "diagnostics": route_artifact_diagnostics(repo, decision), "next": "Declaration fields are valid; propose it to record the decision. Native approval and execution remain required."}, ensure_ascii=False)); return 0
         old = work["sdd"].get("route_decision")
         if getattr(args, 'repair_evidence', False):
             from scripts.route_repair import relocate, migrate_evidence
@@ -497,7 +541,8 @@ def cmd_sdd_route(args: argparse.Namespace) -> int:
             return 0
         if old and all(old.get(key) == value for key, value in decision.items()):
             print(json.dumps({"ok": True, "status": "unchanged", "route": old,
-                              "implementation": native_route_state(repo, work)}, ensure_ascii=False)); return 0
+                              "implementation": native_route_state(repo, work),
+                              **route_navigation(repo, work)}, ensure_ascii=False)); return 0
         decision.update(id=new_id("route"), accepted_at=now(), assessed_by="agent",
                         declaration={"path": rel(declaration, repo), "sha256": sha256_file(declaration)},
                         supersedes=old.get("id") if old else None,
@@ -530,7 +575,7 @@ def cmd_sdd_route(args: argparse.Namespace) -> int:
         reconcile_native_sdd_state(repo, work)
         state = native_route_state(repo, work)
         print(json.dumps({"ok": True, "route": decision, "implementation": state,
-                          "next": state.get("next") or "Follow the accepted native route; synchronize progress with `cao sdd sync`."}, ensure_ascii=False)); return 0
+                          **route_navigation(repo, work)}, ensure_ascii=False)); return 0
     except (ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
         code = "NATIVE_ROUTE_DECLARATION_JSON_INVALID" if isinstance(exc, json.JSONDecodeError) else str(exc)
         current = current_work_action(repo, work, check_completion=False)
@@ -540,6 +585,7 @@ def cmd_sdd_route(args: argparse.Namespace) -> int:
         if not diagnostics and code.startswith("NATIVE_ROUTE_DECLARATION_"):
             diagnostics = [{"code": code, "field": "--declaration" if code.endswith(("PATH_REQUIRED", "FILE_MISSING")) else "$",
                             "expected": "an existing JSON declaration path; prepare the input after native SPEC preparation" if code.endswith(("PATH_REQUIRED", "FILE_MISSING")) else "a valid JSON object in the declaration file",
+                            "path": args.declaration, "parse_reason": getattr(exc, "msg", str(exc)),
                             "line": getattr(exc, "lineno", None), "column": getattr(exc, "colno", None)}]
         if diagnostics:
             result.update(diagnostic=diagnostics[0], diagnostics=diagnostics)
@@ -624,7 +670,7 @@ def cmd_sdd_approval(args: argparse.Namespace) -> int:
                 and existing.get("work_item_id") == work["id"]
                 and existing.get("status") in {"pending", "approved"}):
             print(json.dumps({"ok": True, "status": "unchanged", "approval": existing,
-                              "implementation": state}, ensure_ascii=False)); return 0
+                              "implementation": state, "diagnostics": state.get('diagnostics', [])}, ensure_ascii=False)); return 0
         approval = {"id": new_id("approval"), "status": "pending", "requested_at": now(),
                     "work_item_id": work["id"], "contexts": approval_request_contexts(repo, work),
                     "questions": [],
@@ -640,7 +686,11 @@ def cmd_sdd_approval(args: argparse.Namespace) -> int:
                  "Resolve native Open Questions first. Present the complete spec summary and path. Ask the user to choose 批准并继续 / 批准并停止 (Approve and continue / Approve and stop), or review. Send the approval phrase as a standalone message without appended explanations. The host records the actual reply; answering implementation options is not approval.")
     if approval.get("stop_after_approval"):
         next_step = "The user approved and stopped; wait for explicit continuation of implementation."
-    print(json.dumps({"ok": True, "approval": approval or None, "next": next_step}, ensure_ascii=False)); return 0
+    diagnostics = native_route_state(repo, work).get('diagnostics', [])
+    if diagnostics:
+        next_step += ' Review the located warnings in native planning/review; do not infer resolved business rules from an empty Open Questions section.'
+    print(json.dumps({"ok": True, "approval": approval or None, "next": next_step,
+                      "diagnostics": diagnostics}, ensure_ascii=False)); return 0
 
 
 @locked_command
@@ -674,8 +724,6 @@ def reconcile_native_sdd_state(repo: Path, work: dict[str, Any]) -> bool:
     provider = str(sdd.get("provider") or "").lower()
     if provider not in {"bmad", "openspec", "speckit"} or work.get("status") not in {"active", "suspended"}:
         return False
-    if provider == 'bmad' and (sdd.get('native_loopback') or {}).get('status') == 'reimplementing':
-        return False  # The old native terminal status cannot undo an explicit loopback.
     changed = scope_resolved
     native_ref = str(sdd.get("native_ref") or "").strip()
     candidates, anchor = _native_candidates(repo, provider, work, native_ref)

@@ -2,30 +2,88 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Coding Agent Orchestrator Work Item",
   "type": "object",
-  "required": ["version", "id", "title", "status", "requirement", "sdd", "execution", "resume", "decisions", "blockers"],
+  "required": [
+    "version",
+    "id",
+    "title",
+    "status",
+    "requirement",
+    "sdd",
+    "execution",
+    "resume",
+    "decisions",
+    "blockers"
+  ],
   "properties": {
-    "version": {"type": "integer"},
-    "state_revision": {"type": "integer", "minimum": 0},
+    "version": {
+      "type": "integer"
+    },
+    "state_revision": {
+      "type": "integer",
+      "minimum": 0
+    },
     "project_binding": {
       "type": "object",
-      "required": ["version", "revision", "scopes", "fingerprint"],
+      "required": [
+        "version",
+        "revision",
+        "scopes",
+        "fingerprint"
+      ],
       "properties": {
-        "version": {"const": 1},
-        "revision": {"type": "string", "pattern": "^ctx-[a-f0-9]{64}$"},
-        "scopes": {"type": "array", "minItems": 1, "items": {"type": "string"}},
-        "fingerprint": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+        "version": {
+          "const": 1
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^ctx-[a-f0-9]{64}$"
+        },
+        "scopes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
       }
     },
-    "integrity_version": {"type": "integer", "enum": [2]},
-    "pending_events": {"type": "array", "items": {"type": "object"}},
+    "integrity_version": {
+      "type": "integer",
+      "enum": [
+        2
+      ]
+    },
+    "pending_events": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
     "acceptance": {
       "type": "object",
       "properties": {
-        "version": {"type": "integer", "enum": [2]},
-        "config_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-        "anchored_at": {"type": "integer"}
+        "version": {
+          "type": "integer",
+          "enum": [
+            2
+          ]
+        },
+        "config_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "anchored_at": {
+          "type": "integer"
+        }
       },
-      "required": ["version", "config_sha256"],
+      "required": [
+        "version",
+        "config_sha256"
+      ],
       "additionalProperties": true
     },
     "gate_status": {
@@ -33,18 +91,104 @@
       "additionalProperties": {
         "type": "object",
         "properties": {
-          "satisfied": {"type": "boolean"},
-          "evidence": {"type": "string"},
-          "requirement_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-          "assessment_revision": {"type": "integer", "minimum": 1}
+          "satisfied": {
+            "type": "boolean"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "requirement_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "assessment_revision": {
+            "type": "integer",
+            "minimum": 1
+          }
         },
         "additionalProperties": true
       }
     },
-    "id": {"type": "string", "minLength": 1},
-    "title": {"type": "string", "minLength": 1},
-    "status": {"enum": ["todo", "active", "suspended", "completed"]},
-    "requirement": {"$ref": "./artifact-reference.schema.json"},
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "enum": [
+        "todo",
+        "active",
+        "suspended",
+        "completed"
+      ]
+    },
+    "request_binding": {
+      "type": "object",
+      "required": [
+        "kind",
+        "requirement"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "host-user-input",
+            "requirement-file"
+          ]
+        },
+        "source_id": {
+          "type": "string",
+          "pattern": "^user-[a-f0-9]{64}$"
+        },
+        "requirement": {
+          "type": "object"
+        },
+        "association": {
+          "enum": [
+            "agent-selected",
+            "installation-recovery",
+            "handoff-recovery"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "received_by": {
+          "type": "object",
+          "required": [
+            "host",
+            "session_id"
+          ],
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "reception_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "request_binding_history": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "requirement": {
+      "$ref": "./artifact-reference.schema.json"
+    },
     "sdd": {
       "type": "object",
       "properties": {
@@ -127,6 +271,12 @@
             },
             "provenance": {
               "type": "object"
+            },
+            "report_mappings": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object"
+              }
             }
           },
           "additionalProperties": true
@@ -171,9 +321,76 @@
             "additionalProperties": true
           }
         },
-        "native_loopback": {"type": "object", "required": ["id", "status", "paths", "source", "requirement_sha256"], "properties": {"id": {"type": "string"}, "status": {"enum": ["reimplementing", "reviewing"]}, "paths": {"type": "array", "minItems": 1, "items": {"type": "string"}}, "source": {"type": "string"}, "requirement_sha256": {"type": "string"}, "keep": {"type": "string"}, "reason": {"type": "string"}, "baseline_commit": {"type": ["string", "null"]}, "human_resolution_required": {"type": "boolean"}}, "additionalProperties": true},
-        "native_loopback_history": {"type": "array", "items": {"type": "object"}},
-        "native_units": {"type": "object", "additionalProperties": {"type": "object", "required": ["source", "route", "reviews", "evidence_hashes", "requirement_sha256"], "additionalProperties": true}},
+        "native_loopback": {
+          "type": "object",
+          "required": [
+            "id",
+            "status",
+            "paths",
+            "source",
+            "requirement_sha256"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "reimplementing",
+                "reviewing"
+              ]
+            },
+            "paths": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            },
+            "source": {
+              "type": "string"
+            },
+            "requirement_sha256": {
+              "type": "string"
+            },
+            "keep": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "baseline_commit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "human_resolution_required": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": true
+        },
+        "native_loopback_history": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "native_units": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "source",
+              "route",
+              "reviews",
+              "evidence_hashes",
+              "requirement_sha256"
+            ],
+            "additionalProperties": true
+          }
+        },
         "route_decision": {
           "type": [
             "object",
@@ -283,15 +500,27 @@
             "questions"
           ],
           "properties": {
-            "work_item_id": {"type": "string", "minLength": 1},
+            "work_item_id": {
+              "type": "string",
+              "minLength": 1
+            },
             "contexts": {
               "type": "array",
               "items": {
                 "type": "object",
-                "required": ["host", "session_id"],
+                "required": [
+                  "host",
+                  "session_id"
+                ],
                 "properties": {
-                  "host": {"type": "string", "minLength": 1},
-                  "session_id": {"type": "string", "minLength": 1}
+                  "host": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "session_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
                 },
                 "additionalProperties": false
               }
@@ -301,12 +530,29 @@
               "maxItems": 32,
               "items": {
                 "type": "object",
-                "required": ["host", "session_id", "tool_call_id", "approval_id"],
+                "required": [
+                  "host",
+                  "session_id",
+                  "tool_call_id",
+                  "approval_id"
+                ],
                 "properties": {
-                  "host": {"type": "string", "minLength": 1},
-                  "session_id": {"type": "string", "minLength": 1},
-                  "tool_call_id": {"type": "string", "minLength": 1},
-                  "approval_id": {"type": "string", "minLength": 1}
+                  "host": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "session_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "tool_call_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "approval_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
                 },
                 "additionalProperties": false
               }
@@ -335,177 +581,567 @@
           "description": "Observed Direct Build task descriptions retained for the current route.",
           "additionalProperties": {
             "type": "object",
-            "required": ["descriptions"],
+            "required": [
+              "descriptions"
+            ],
             "properties": {
-              "descriptions": {"type": "array", "items": {"type": "string"}}
+              "descriptions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
             },
             "additionalProperties": false
           }
         },
         "spec_binding": {
-          "type": ["object", "null"],
+          "type": [
+            "object",
+            "null"
+          ],
           "properties": {
-            "version": {"const": 1},
-            "requirement_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-            "provider": {"type": "string"},
+            "version": {
+              "const": 1
+            },
+            "requirement_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "provider": {
+              "type": "string"
+            },
             "spec": {
               "type": "object",
-              "properties": {"path": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
-              "required": ["path", "sha256"],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "required": [
+                "path",
+                "sha256"
+              ],
               "additionalProperties": true
             },
             "criteria": {
               "type": "object",
-              "properties": {"path": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
-              "required": ["path", "sha256"],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "required": [
+                "path",
+                "sha256"
+              ],
               "additionalProperties": true
             },
-            "criteria_section": {"type": ["string", "null"]},
-            "mode": {"enum": ["bmad_oneshot"], "description": "BMAD light binds native oneshot Intent; no separate acceptance checklist is asserted."}
+            "criteria_section": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mode": {
+              "enum": [
+                "bmad_oneshot"
+              ],
+              "description": "BMAD light binds native oneshot Intent; no separate acceptance checklist is asserted."
+            }
           },
-          "required": ["version", "requirement_sha256", "provider", "spec", "criteria", "criteria_section"],
+          "required": [
+            "version",
+            "requirement_sha256",
+            "provider",
+            "spec",
+            "criteria",
+            "criteria_section"
+          ],
           "additionalProperties": false
         },
         "acceptance": {
-          "type": ["object", "null"],
+          "type": [
+            "object",
+            "null"
+          ],
           "description": "Work-scoped independent final acceptance; required for current full-profile closure, optional in historical records.",
           "properties": {
-            "version": {"const": 1},
+            "version": {
+              "const": 1
+            },
             "declaration": {
               "type": "object",
               "properties": {
-                "spec": {"type": "string", "minLength": 1},
-                "sources": {"type": "array", "items": {"type": "string"}},
-                "outputs": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+                "spec": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "outputs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "uniqueItems": true
+                },
                 "criteria": {
                   "type": "array",
                   "minItems": 1,
                   "items": {
                     "type": "object",
                     "properties": {
-                      "id": {"type": "string", "minLength": 1},
-                      "source": {"type": "string", "minLength": 1},
-                      "kind": {"enum": ["requirement", "design"]},
-                      "description": {"type": "string", "minLength": 1}
+                      "id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "source": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "kind": {
+                        "enum": [
+                          "requirement",
+                          "design"
+                        ]
+                      },
+                      "description": {
+                        "type": "string",
+                        "minLength": 1
+                      }
                     },
-                    "required": ["id", "source", "kind", "description"]
+                    "required": [
+                      "id",
+                      "source",
+                      "kind",
+                      "description"
+                    ]
                   }
                 },
                 "executor": {
                   "type": "object",
                   "properties": {
-                    "mode": {"enum": ["command", "skill"]},
-                    "entrypoint": {"type": "string", "minLength": 1},
-                    "timeout_seconds": {"type": "number", "exclusiveMinimum": 0}
+                    "mode": {
+                      "enum": [
+                        "command",
+                        "skill"
+                      ]
+                    },
+                    "entrypoint": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "timeout_seconds": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    }
                   },
-                  "required": ["mode", "entrypoint", "timeout_seconds"]
+                  "required": [
+                    "mode",
+                    "entrypoint",
+                    "timeout_seconds"
+                  ]
                 }
               },
-              "required": ["spec", "sources", "outputs", "criteria", "executor"]
+              "required": [
+                "spec",
+                "sources",
+                "outputs",
+                "criteria",
+                "executor"
+              ]
             },
-            "declaration_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-            "anchor_sha256": {"type": ["string", "null"]},
-            "anchor_sources": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
-            "owned_outputs": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
+            "declaration_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "anchor_sha256": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "anchor_sources": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "owned_outputs": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
             "run": {
-              "type": ["object", "null"],
+              "type": [
+                "object",
+                "null"
+              ],
               "properties": {
-                "id": {"type": "string", "minLength": 1},
-                "status": {"enum": ["running", "passed", "failed", "blocked", "stale", "error"]},
-                "inputs": {"type": "object"},
-                "input_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-                "results": {"type": "array", "items": {"type": "object"}},
-                "evidence_hashes": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
-                "output_hashes": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
-                "execution": {"type": "object"}
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "status": {
+                  "enum": [
+                    "running",
+                    "passed",
+                    "failed",
+                    "blocked",
+                    "stale",
+                    "error"
+                  ]
+                },
+                "inputs": {
+                  "type": "object"
+                },
+                "input_sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "results": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "evidence_hashes": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "output_hashes": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "execution": {
+                  "type": "object"
+                }
               },
-              "required": ["id", "status", "inputs", "input_sha256", "results", "evidence_hashes", "output_hashes"],
+              "required": [
+                "id",
+                "status",
+                "inputs",
+                "input_sha256",
+                "results",
+                "evidence_hashes",
+                "output_hashes"
+              ],
               "additionalProperties": true
             }
           },
-          "required": ["version", "declaration", "declaration_sha256", "anchor_sha256", "anchor_sources", "run", "owned_outputs"],
+          "required": [
+            "version",
+            "declaration",
+            "declaration_sha256",
+            "anchor_sha256",
+            "anchor_sources",
+            "run",
+            "owned_outputs"
+          ],
           "additionalProperties": true
         },
         "plan_scope": {
           "type": "object",
           "properties": {
-            "version": {"type": "integer", "enum": [1]},
-            "mode": {"enum": ["bound", "none", "unresolved"]},
+            "version": {
+              "type": "integer",
+              "enum": [
+                1
+              ]
+            },
+            "mode": {
+              "enum": [
+                "bound",
+                "none",
+                "unresolved"
+              ]
+            },
             "plans": {
               "type": "array",
               "items": {
                 "type": "object",
                 "properties": {
-                  "path": {"type": "string", "minLength": 1},
-                  "item_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "item_ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "uniqueItems": true
+                  }
                 },
-                "required": ["path", "item_ids"],
+                "required": [
+                  "path",
+                  "item_ids"
+                ],
                 "additionalProperties": false
               }
             }
           },
-          "required": ["version", "mode", "plans"],
+          "required": [
+            "version",
+            "mode",
+            "plans"
+          ],
           "additionalProperties": false
+        },
+        "derived_evidence_outputs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^\\.orchestrator/evidence/[^/]+/[0-9]+/event-[a-f0-9]{32}\\.json$"
+          }
         }
       },
       "additionalProperties": true
     },
-    "execution": {"type": "object"},
+    "execution": {
+      "type": "object"
+    },
     "path_assessment": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "properties": {
-        "policy_version": {"type": "integer"},
-        "revision": {"type": "integer", "minimum": 1},
-        "requested_profile": {"enum": ["light", "standard", "comprehensive"]},
-        "profile": {"enum": ["light", "standard", "comprehensive"]},
-        "reason": {"type": "string", "minLength": 1},
-        "risk_flags": {"type": "array", "items": {"type": "string"}},
-        "escalation_reasons": {"type": "array", "items": {"type": "string"}},
-        "required_gates": {"type": "array", "items": {"type": "string"}},
-        "provider": {"type": "string"},
-        "provider_guidance": {"type": "string"},
-        "open_questions": {"type": "array", "items": {"type": "string"}},
-        "assessed_by": {"type": "string"},
-        "assessed_at": {"type": "integer"},
-        "requirement_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+        "policy_version": {
+          "type": "integer"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "requested_profile": {
+          "enum": [
+            "light",
+            "standard",
+            "comprehensive"
+          ]
+        },
+        "profile": {
+          "enum": [
+            "light",
+            "standard",
+            "comprehensive"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "risk_flags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "escalation_reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "required_gates": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "provider": {
+          "type": "string"
+        },
+        "provider_guidance": {
+          "type": "string"
+        },
+        "open_questions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "assessed_by": {
+          "type": "string"
+        },
+        "assessed_at": {
+          "type": "integer"
+        },
+        "requirement_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
       },
-      "required": ["policy_version", "requested_profile", "profile", "reason", "risk_flags", "required_gates", "provider", "assessed_at", "requirement_sha256"],
+      "required": [
+        "policy_version",
+        "requested_profile",
+        "profile",
+        "reason",
+        "risk_flags",
+        "required_gates",
+        "provider",
+        "assessed_at",
+        "requirement_sha256"
+      ],
       "additionalProperties": true
     },
-    "resume": {"type": "object"},
-    "decisions": {"type": "array", "items": {"type": "object"}},
-    "blockers": {"type": "array", "items": {"type": "object"}},
+    "resume": {
+      "type": "object"
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
     "verification": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "description": "Optional legacy records remain readable; only bound, fresh config evidence can satisfy completion.",
       "properties": {
-        "status": {"type": "string"},
-        "run_status": {"type": "string", "description": "Execution outcome retained when concurrent input changes mark status stale."},
-        "requirement_sha256": {"type": "string"},
-        "code_snapshot": {"type": "string"},
-        "rules_snapshot": {"type": "string"},
-        "verification_config_sha256": {"type": "string", "description": "Normalized scripts, required/tests capabilities, and timeout_seconds."},
-        "assessment_revision": {"type": ["integer", "null"], "minimum": 1},
+        "status": {
+          "type": "string"
+        },
+        "run_status": {
+          "type": "string",
+          "description": "Execution outcome retained when concurrent input changes mark status stale."
+        },
+        "requirement_sha256": {
+          "type": "string"
+        },
+        "code_snapshot": {
+          "type": "string"
+        },
+        "rules_snapshot": {
+          "type": "string"
+        },
+        "verification_config_sha256": {
+          "type": "string",
+          "description": "Normalized scripts, required/tests capabilities, and timeout_seconds."
+        },
+        "assessment_revision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
         "results": {
           "type": "array",
           "items": {
             "type": "object",
             "properties": {
-              "name": {"type": "string"},
-              "command": {"type": "string"},
-              "required": {"type": "boolean"},
-              "gates": {"type": "array", "items": {"enum": ["tests", "security_verification"]}, "uniqueItems": true},
-              "exit_code": {"type": "integer"},
-              "timed_out": {"type": "boolean"},
-              "status": {"type": "string"},
-              "stdout_tail": {"type": "string"},
-              "stderr_tail": {"type": "string"}
+              "name": {
+                "type": "string"
+              },
+              "command": {
+                "type": "string"
+              },
+              "required": {
+                "type": "boolean"
+              },
+              "gates": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "tests",
+                    "security_verification"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "exit_code": {
+                "type": "integer"
+              },
+              "timed_out": {
+                "type": "boolean"
+              },
+              "status": {
+                "type": "string"
+              },
+              "stdout_tail": {
+                "type": "string"
+              },
+              "stderr_tail": {
+                "type": "string"
+              }
             },
             "additionalProperties": true
           }
         }
       },
       "additionalProperties": true
+    },
+    "review_policy": {
+      "const": "coordinator-records-v1"
+    },
+    "review_records": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "orchestration_policy": {
+      "type": "string",
+      "enum": [
+        "legacy",
+        "provider-owned-v1"
+      ]
+    },
+    "pause": {
+      "type": "object",
+      "required": [
+        "source_id",
+        "turn_id",
+        "occurred_at"
+      ],
+      "properties": {
+        "source_id": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "occurred_at": {
+          "type": "integer"
+        }
+      },
+      "description": "Durable observed user pause intent, separate from process liveness."
     }
   },
   "additionalProperties": true

@@ -111,6 +111,10 @@ def normalize(repo, tool, payload):
 
 
 def command(args):
+    if args.delegation_action == 'launch':
+        print(json.dumps({'ok': False, 'error': 'SDD_REVIEW_EXECUTION_CONTROL_RETIRED',
+                          'next': 'Use Host delegation directly. The coordinator may announce and record SDD reviews.'}))
+        return 2
     if args.delegation_action == 'schema':
         print(json.dumps({'ok': True, **schema_document()}, ensure_ascii=False))
         return 0

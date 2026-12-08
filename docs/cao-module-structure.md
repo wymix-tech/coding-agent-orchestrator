@@ -129,3 +129,35 @@ explanation rather than implementing separate freshness rules.
 derives mechanical evidence references. `review_amendment.py` validates explicit
 judgment revisions while retaining immutable triage and reviewer identity.
 `cli_output.py` bounds agent presentation independently of stored evidence.
+
+`implementation_handoff.py` binds literal native implementation dispatches to
+actual host-observed children, preserving route/intent/contract and single-writer
+boundaries. `implementation_recovery.py` projects partial tool effects and current
+baseline changes into bounded diagnostic context; it never grants gate authority.
+`runtime_host.py` retains bounded repository-relative effect targets without source
+contents. Pi supplies actual assistant/settled outcomes without inferring who cancelled.
+
+`request_binding.py` associates host-observed input references with requirements
+and retains explicit rebinding history. `startup_request.py` retains installation
+recovery candidates and actual provider-reload reception contexts; it is not a
+latest-prompt task selector. Cross-session source reuse requires that observed
+reload or a matching current-generation handoff reception, not just the same host.
+`setup_navigation.py` selects compatible initialization conveniences from accepted
+technology and preserves existing identity answers, separately from architecture rules.
+`spec_diagnostics.py` locates unresolved native business details as advisory warnings,
+without replacing native clarification/approval. `child_context.py` provides read-only
+assigned-task views before bootstrap/status/next can attach or load coordinator context.
+`session_continuation.py` handles explicitly declared per-turn execution intent
+and at most one initial-implementation navigation correction. It never grants
+native gates. Pi supplies genuine user-turn identities and compaction/wait/abort
+observations; host event code restores current navigation after compaction.
+
+- `project_installation.py`: runtime release-file installation, manifest validation and project-local entry routing.
+- `sdd_review_records.py`: coordinator-reported metadata/results, immutable history and legacy migration; no execution authority.
+
+`orchestration_policy.py` owns explicit coordination-policy version selection, read-only migration preflight, durable migration/rollback and CLI registration. It does not change evidence lifecycle contracts or rewrite historical facts.
+`runtime_conflicts.py` normalizes recorded running/unknown writer facts and evaluates target conflicts; provider instructions and active session labels never grant process-liveness authority.
+
+`checkpoint_records.py` owns checkpoint request identity and coordinator event envelopes; `json_inputs.py` owns bounded JSON file/stdin transport, without reference authority.
+`native_evidence_mapping.py` reads original native sources and explicit JSON pointers into evidence observations; it shares criterion coverage with `native_reports.py` and never creates execution receipts.
+`derived_evidence.py` owns exact managed output registration and immutable judgment revisions under `.orchestrator/evidence/`; it never registers arbitrary pre-existing product inputs as outputs.

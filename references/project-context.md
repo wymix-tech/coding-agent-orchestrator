@@ -1,5 +1,7 @@
 # Project background before Work
 
+Contents: Enter when; Execute; Exit when; If blocked.
+
 ## Enter when
 
 Bootstrap or next reports project_setup, or project facts/scope/bindings need recovery.
@@ -49,7 +51,14 @@ decision to store the project stack. Missing fields stay pending; mark individua
 irrelevant dimensions with --not-applicable only with actual supporting input.
 For explicit modules pass --scope and --path. Root constraints apply to modules.
 
-For an empty product, follow [project initialization](project-initialization.md):
+For an empty product, read [project architecture](project-architecture.md) before
+drafting a rule. Offer the architecture choices before choosing a template;
+technology selection alone does not authorize an architecture. If a user chooses
+a different rule after a proposal was drafted, edit the returned architecture
+input and validate/diff/apply using that choice's existing evidence. Do not ask
+the user to accept the old proposal to get past a draft conflict.
+
+Then follow [project initialization](project-initialization.md):
 confirm applicable identity/layout, plan/apply exact minimal files, then execute
 real project checks before business Work. `verification configure --plan-only`
 remains a non-executable declaration; it cannot make any project ready. Existing products reuse actual entries and run `cao verification check` before creating or resuming Work, without template overwrite. Baseline generation uses project inputs; Work requirement tests remain SDD-owned.

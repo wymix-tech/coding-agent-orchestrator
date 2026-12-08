@@ -16,13 +16,13 @@ class ReviewScaffoldScope(unittest.TestCase):
         self.case.setUp()
         self.addCleanup(self.case.doCleanups)
         self.case.setup_oneshot()
-        self.report = self.case.fresh_report()
-        value = json.loads(self.report.read_text())
-        value['findings'][0].update(verdict='low', disposition='patch')
-        self.report.write_text(json.dumps(value))
-        rc, out = self.case.run_cli('sdd', 'review', 'classify', '--layer', 'blind-hunter',
-                                    '--report', self.report.relative_to(self.case.repo))
-        self.assertEqual(0, rc, out)
+        from scripts.cao_work_store import load_work, save_work
+        work = load_work(self.case.repo, self.case.wid)
+        self.report = self.case.repo / '_bmad-output/legacy-review.json'
+        self.report.write_text(json.dumps({'findings': [{'evidence': 'original'}]}))
+        work['sdd']['native_reviews'] = {'blind-hunter': {'id': 'legacy', 'status': 'classified',
+            'model': 'old-model', 'triage_hashes': {self.report.relative_to(self.case.repo).as_posix(): 'stale'}}}
+        save_work(self.case.repo, work)
 
     def write(self, path=None, command=None):
         payload = {'event': 'pre_tool', 'session_id': 'scope-coordinator',
@@ -40,40 +40,37 @@ class ReviewScaffoldScope(unittest.TestCase):
         value['findings'][0]['evidence'] = 'Changed after classification'
         self.report.write_text(json.dumps(value))
 
-    def test_stale_classification_blocks_tests_and_product_equally(self):
+    def test_stale_classification_does_not_block_tests_or_product(self):
         self.stale()
         for path in ('tests/test_product.py', 'tests/product.test.js', 'tests/ProductTest.java', 'product.py'):
             with self.subTest(path=path):
                 out = self.write(path)
-                self.assertEqual('deny', out['decision'], out)
-                self.assertIn('NATIVE_REVIEW_TRIAGE_STALE', out['reason'])
+                self.assertEqual('allow', out['decision'], out)
 
     def test_intact_classification_allows_test_repairs(self):
         self.assertEqual('allow', self.write('tests/test_product.py')['decision'])
 
-    def test_unclassified_review_blocks_test_writes(self):
+    def test_unclassified_review_allows_test_writes(self):
         from scripts.cao_work_store import load_work, save_work
         work = load_work(self.case.repo, self.case.wid)
         work['sdd']['native_reviews']['blind-hunter']['status'] = 'collected'
         save_work(self.case.repo, work)
-        self.assertEqual('deny', self.write('tests/test_product.py')['decision'])
+        self.assertEqual('allow', self.write('tests/test_product.py')['decision'])
 
-    def test_loopback_blocks_test_repairs(self):
+    def test_loopback_does_not_block_test_repairs(self):
         from scripts.cao_work_store import load_work, save_work
         work = load_work(self.case.repo, self.case.wid)
         work['sdd']['native_reviews']['blind-hunter']['loopback_required'] = True
         save_work(self.case.repo, work)
         out = self.write('tests/test_product.py')
-        self.assertEqual('deny', out['decision'])
-        self.assertIn('NATIVE_REVIEW_LOOPBACK_REQUIRED', out['reason'])
+        self.assertEqual('allow', out['decision'])
 
-    def test_setup_exception_cannot_bypass_stale_review(self):
+    def test_stale_review_does_not_remove_test_setup_permission(self):
         self.stale()
         with patch('scripts.cao_host_events.verification_baseline_state', return_value={
                 'ready': False, 'reason': 'VERIFICATION_BASELINE_REQUIRED', 'next': 'configure'}):
             out = self.write('tests/test_product.py')
-            self.assertEqual('deny', out['decision'])
-            self.assertIn('NATIVE_REVIEW_TRIAGE_STALE', out['reason'])
+            self.assertEqual('allow', out['decision'])
 
     def test_baseline_missing_still_allows_real_test_setup(self):
         with patch('scripts.cao_host_events.verification_baseline_state', return_value={

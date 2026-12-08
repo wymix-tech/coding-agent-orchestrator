@@ -229,7 +229,8 @@ class ImplementationHandoff(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         source = '_bmad/render/bmad-build/step-03-implement.md'
-        text = '# Implement\nLaunch a subagent with no prior conversation context.\nRead the SPEC and implement it.\n'
+        prompt = 'Read {spec_file} fully and implement it.'
+        text = '# Implement\nLaunch a subagent with no prior conversation context, with this prompt:\n\n> ' + prompt + '\n'
         fixture.write(source, text)
         fixture.write('_bmad/render/bmad-build/step-04-review.md', '#### Blind (`blind-hunter`)\nFollow step-05-present.md\n')
         fixture.write('_bmad/render/bmad-build/step-05-present.md', 'Finalize the native workflow.\n')
@@ -240,9 +241,17 @@ class ImplementationHandoff(unittest.TestCase):
         self.assertEqual(fixture.product_write()['decision'], 'deny')
         fixture.hook('post_tool', toolName='read', input={'path': source}, content=[{'type': 'text', 'text': text}])
         self.assertEqual(fixture.product_write()['decision'], 'deny')
+        task = prompt.replace('{spec_file}', str(spec))
+        launched = fixture.hook('pre_tool', toolName='subagent', toolCallId='implementation-launch',
+                                input={'agent': 'worker', 'task': task, 'async': False, 'worktree': False})
+        self.assertEqual('allow', launched['decision'], launched)
         fixture.run_cli('host-event', '--host', 'pi', raw={
             'event': 'subagent_start', 'kind': 'subagent', 'subagent_id': 'implementation-child',
             'session_id': 'implementation-child', 'parent_session_id': 'primary-fixture'})
+        fixture.run_cli('host-event', '--host', 'pi', raw={
+            'event': 'prompt_submit', 'kind': 'subagent', 'subagent_id': 'implementation-child',
+            'session_id': 'implementation-child', 'parent_session_id': 'primary-fixture',
+            'prompt': 'Task: ' + task, 'prompt_is_context': True})
         reply = fixture.run_cli('host-event', '--host', 'pi', raw={
             'event': 'pre_tool', 'kind': 'subagent', 'subagent_id': 'implementation-child',
             'session_id': 'implementation-child', 'parent_session_id': 'primary-fixture',

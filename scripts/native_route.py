@@ -102,6 +102,143 @@ def owned_file(repo, value, dirs):
     return path
 
 
+def validate_artifact_context(repo, path):
+    """Declared native context is required; prose links are advisory only.
+
+    Support the native frontmatter path scalar, inline list and block list
+    forms without adding a YAML dependency. Paths are repository relative.
+    """
+    content = path.read_text(encoding="utf-8-sig")
+    front = re.match(r"\A---\s*\n(.*?)\n---(?:\n|$)", content, re.S)
+    required = []
+
+    def invalid(value):
+        return field_error('NATIVE_CONTEXT_INVALID', 'frontmatter.context',
+                           'a path scalar, inline path list or block path list with balanced quotes; no YAML objects, tags or block scalars', value)
+
+    def tokens(value, *, split=False):
+        # YAML comments start outside quotes after separation whitespace.
+        parts, start, quote, index = [], 0, None, 0
+        while index < len(value):
+            char = value[index]
+            if quote:
+                if char == quote:
+                    if quote == "'" and index + 1 < len(value) and value[index + 1] == "'":
+                        index += 2
+                        continue
+                    quote = None
+                elif char == "\\" and quote == '"':
+                    index += 2
+                    continue
+            elif char in "\"'":
+                quote = char
+            elif char == '#' and (index == 0 or value[index - 1].isspace()):
+                value = value[:index]
+                break
+            elif split and char == ',':
+                parts.append(value[start:index].strip())
+                start = index + 1
+            index += 1
+        if quote:
+            raise invalid(value)
+        parts.append(value[start:].strip())
+        return parts
+
+    def scalar(value):
+        if not value:
+            raise invalid(value)
+        if value.startswith('"'):
+            try:
+                result = json.loads(value)
+            except (ValueError, TypeError):
+                raise invalid(value)
+            if not isinstance(result, str) or not result:
+                raise invalid(value)
+            return result
+        if value.startswith("'"):
+            if not re.fullmatch(r"'(?:[^']|'')*'", value):
+                raise invalid(value)
+            result = value[1:-1].replace("''", "'")
+            if not result:
+                raise invalid(value)
+            return result
+        checked = value.removeprefix('{project-root}/')
+        if any(char in checked for char in "[]{}\"'") or checked[:1] in '|>!&*' or ': ' in checked or checked.endswith(':'):
+            raise invalid(value)
+        return value
+
+    if front:
+        lines = front[1].splitlines()
+        for index, line in enumerate(lines):
+            match = re.match(r"^(?:context|required_context|context_files):[ \t]*(.*)$", line)
+            if not match:
+                continue
+            value = tokens(match[1])[0]
+            if value.startswith('['):
+                if not value.endswith(']'):
+                    raise invalid(value)
+                inner = value[1:-1].strip()
+                if inner:
+                    required.extend(scalar(item) for item in tokens(inner, split=True))
+            elif value:
+                required.append(scalar(value))
+            else:
+                for following in lines[index + 1:]:
+                    if not following.strip() or following.lstrip().startswith('#'):
+                        continue
+                    item = re.match(r"^\s*-\s+(.+)$", following)
+                    if not item:
+                        if following[:1].isspace():
+                            raise invalid(following)
+                        break
+                    required.append(scalar(tokens(item[1])[0]))
+    errors, warnings = [], []
+    def inspect(value, mandatory):
+        value = value.strip()
+        if not value or (not mandatory and (re.match(r'^[a-zA-Z][a-zA-Z0-9+.-]*:', value) or value.startswith('#'))):
+            return
+        target = value if mandatory else value.split('#', 1)[0]
+        resolved = target
+        try:
+            prefixed = target.startswith('{project-root}/')
+            if prefixed:
+                target = target.removeprefix('{project-root}/')
+                resolved = target
+                if not target or target.startswith(('/', '\\')) or '..' in target.replace('\\', '/').split('/') or ':' in target:
+                    raise ValueError('PATH_OUTSIDE_REPOSITORY')
+            if re.search(r'\{[^}]*\}', target):
+                raise ValueError('NATIVE_CONTEXT_PLACEHOLDER_UNSUPPORTED')
+            source = repo_file(repo, target if mandatory or prefixed else path.parent / target)
+            if not mandatory and not prefixed and not source.is_file() and not target.startswith(('.', '/', '\\')):
+                legacy = repo_file(repo, target)
+                if legacy.is_file():
+                    source = legacy
+            resolved = source.relative_to(repo.resolve()).as_posix()
+            if not source.is_file():
+                raise ValueError('file_missing')
+            source.read_bytes()
+        except (ValueError, OSError) as exc:
+            detail = {'code': 'NATIVE_CONTEXT_UNAVAILABLE' if mandatory else 'NATIVE_DOCUMENT_REFERENCE_UNAVAILABLE',
+                      'field': 'frontmatter.context' if mandatory else 'body.reference',
+                      'path': value if mandatory else value.split('#', 1)[0], 'resolved_path': resolved,
+                      'severity': 'error' if mandatory else 'warning',
+                      'issue': str(exc), 'expected': 'Restore this readable repository file or correct the declared path; keep essential design in the native SPEC.'}
+            (errors if mandatory else warnings).append(detail)
+    for value in required:
+        inspect(value, True)
+    for value in re.findall(r"\[[^\]\n]*\]\(([^)\s]+)\)", content):
+        inspect(value, False)
+    for value in re.findall(r"`((?:[.\w-]+/)+[^`\s]+\.(?:md|txt|rst))`", content):
+        inspect(value, False)
+    if errors:
+        raise RouteValidationError(errors)
+    if build_route(path) in {'dispatch', 'oneshot'}:
+        from scripts.spec_diagnostics import readiness_diagnostics
+        warnings.extend({**row, 'path': path.resolve().relative_to(repo.resolve()).as_posix()}
+                        for row in readiness_diagnostics(path))
+    return warnings
+
+
 def intent_hash(path):
     """BMAD locks intent, not mutable status, task checkboxes or review notes."""
     content = path.read_text(encoding="utf-8-sig")
@@ -228,6 +365,7 @@ def normalize_decision(repo, work, raw, dirs, skills):
             path = owned_file(repo, item.get("path"), dirs)
         except (ValueError, OSError, TypeError) as exc:
             raise field_error(str(exc), field + ".path", "an existing repository-owned native artifact", item.get("path")) from exc
+        validate_artifact_context(repo, path)
         role = field_text(item.get("role"), "NATIVE_ROUTE_ARTIFACT_ROLE_REQUIRED", field + ".role")
         if any(a["path"] == path.relative_to(repo).as_posix() for a in artifacts):
             raise field_error("NATIVE_ROUTE_DUPLICATE_ARTIFACT", field + ".path", "a unique artifact path", item.get("path"))
@@ -280,9 +418,11 @@ def normalize_decision(repo, work, raw, dirs, skills):
 def route_state(repo, work, dirs, required=False):
     sdd = work.get("sdd") or {}
     record = sdd.get("route_decision")
+    warnings = []
     def blocked(reason, next_step=None):
         return {"ready": False, "reason": reason, "next": next_step or
-                "Read installed native routing rules and submit current evidence with `cao sdd route propose --declaration <route.json>`; do not restart intake."}
+                "Read installed native routing rules and submit current evidence with `cao sdd route propose --declaration <route.json>`; do not restart intake.",
+                **({'diagnostics': warnings} if warnings else {})}
     if not record:
         return blocked("NATIVE_ROUTE_REQUIRED") if required else {"ready": True, "state": "not_applicable"}
     assessment = work.get("path_assessment") or {}
@@ -309,6 +449,7 @@ def route_state(repo, work, dirs, required=False):
                 return blocked("NATIVE_ROUTE_RULES_CHANGED")
         for artifact in record["required_artifacts"]:
             path = owned_file(repo, artifact["path"], dirs)
+            warnings.extend(validate_artifact_context(repo, path))
             if artifact["role"] not in {"sprint", "stories"} and intent_hash(path) != artifact["intent_sha256"]:
                 return blocked("NATIVE_ROUTE_INTENT_CHANGED")
         if sdd.get("native_ref") != record["primary_artifact"]:
@@ -334,10 +475,15 @@ def route_state(repo, work, dirs, required=False):
                 return blocked("NATIVE_SPEC_APPROVAL_REQUIRED", "Present the spec summary and request approval with `cao sdd approval request`; wait for the user's standalone approval message (批准并继续 / 批准并停止, or Approve and continue / Approve and stop) without appended explanations, then run `cao sdd sync`.")
             if approval.get("stop_after_approval"):
                 return blocked("NATIVE_IMPLEMENTATION_PAUSED", "The user approved and stopped. Wait for their explicit instruction to continue implementation; preserve the approved spec.")
+    except RouteValidationError as exc:
+        result = blocked(str(exc), "Restore or correct the declared native context dependency before continuing.")
+        result["diagnostics"] = exc.diagnostics
+        return result
     except (ValueError, OSError, KeyError, TypeError, RuntimeError):
         return blocked("NATIVE_ROUTE_SOURCE_UNAVAILABLE")
     return {"ready": True, "state": "accepted", "route": record["route"],
-            "build_route": record["build_route"], "decision_id": record["id"]}
+            "build_route": record["build_route"], "decision_id": record["id"],
+            **({'diagnostics': warnings} if warnings else {})}
 
 
 def request_context_matches(record, work_id, host, session_id, raw=None, event=None):

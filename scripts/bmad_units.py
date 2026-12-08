@@ -28,13 +28,10 @@ def archive(repo, work, next_primary):
     from scripts.cao_native_sync import native_route_state
     original = deepcopy(work)
     original['sdd']['native_ref'] = source
-    if status != 'done' or not review['ready'] or not native_route_state(repo, original)['ready']:
+    if status != 'done' or not native_route_state(repo, original)['ready']:
         raise ValueError('BMAD_STORY_HANDOFF_NOT_COMPLETE: finish the current story and its native review before switching Build units')
     records = deepcopy(sdd.get('native_reviews') or {})
     hashes = {source: hashlib.sha256(path.read_bytes()).hexdigest()}
-    for layer, record in records.items():
-        if layer != '_contract':
-            hashes.update(record.get('evidence_hashes') or {})
     sdd.setdefault('native_units', {})[source] = {'source': source, 'route': deepcopy(old),
         'reviews': records, 'approval': deepcopy(sdd.get('spec_approval')), 'evidence_hashes': hashes,
         'requirement_sha256': work['requirement']['sha256']}
@@ -53,6 +50,6 @@ def completed(repo, work, source):
         return False
     try:
         return all(hashlib.sha256(repo_file(repo, path).read_bytes()).hexdigest() == sha
-                   for path, sha in record['evidence_hashes'].items())
+                   for path, sha in record['evidence_hashes'].items() if path == source)
     except (ValueError, OSError, RuntimeError):
         return False

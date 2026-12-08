@@ -135,3 +135,13 @@ adjacent implementation/review/finalization bytes, and requires unchanged route
 semantics and artifacts. It retains route identity, approval and observed handoff
 and records the move. A content-changing renderer expansion is not automatically
 equivalent. Normal semantic changes follow the native loopback/approval contract.
+
+## Safe declaration editing and current navigation
+
+Read the complete route object and write it with standard JSON serialization. Preserve the rule command's original quote and hash. If only text editing is available, reread the exact region after a failed replacement instead of guessing repeatedly; run `cao sdd route check` after writing, then propose. JSON parse failures retain NATIVE_ROUTE_DECLARATION_JSON_INVALID and report the declaration path, line, column and parser reason. Failed parsing never changes the accepted route.
+
+Preparation restrictions remain valid only while the Work route is unready. Both accepted and unchanged proposals return current next_action and guidance alongside compatible next text. Follow that current action, including native implementation, clarification or approval as appropriate. Route acceptance alone proves neither approval nor completion.
+
+Under `provider-owned-v1`, route observations provide navigation and final scope
+diagnostics, not implementation permission. Native workflow execution remains with
+SDD/Host. Preserve actual authorization and writer conflicts; see [policy migration](orchestration-policy.md).

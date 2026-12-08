@@ -20,7 +20,31 @@ def outcome(value):
     return 'unknown'
 
 
-def read(repo, work, path, *, execution=None):
+def criterion_coverage(work, check_records):
+    declaration = ((work.get('sdd') or {}).get('acceptance') or {}).get('declaration') or {}
+    rows = []
+    for criterion in declaration.get('criteria', []):
+        identity = criterion.get('id') if isinstance(criterion, dict) else None
+        matches = []
+        for check in check_records:
+            detail = check.get('check') if isinstance(check.get('check'), dict) else {}
+            named = {check.get('criterion_id'), detail.get('criterion_id')}
+            declared_criteria = check.get('criteria', [])
+            if not isinstance(declared_criteria, list) or any(not isinstance(value, str) for value in declared_criteria):
+                raise ValueError('NATIVE_COMPLETION_CRITERION_MAPPING_INVALID: checks.criteria must be an array of criterion IDs')
+            named.update(declared_criteria)
+            if identity in named:
+                matches.append(check)
+        rows.append({'criterion_id': identity,
+            'status': 'passed' if any(outcome(row.get('status')) == 'passed' and 'sdd_acceptance' in row.get('gates', []) for row in matches) else 'missing',
+            'check_ids': sorted({str(row.get('id')) for row in matches if row.get('id')})})
+    return rows
+
+
+def read(repo, work, path, *, execution=None, mapping=None):
+    if mapping is not None:
+        from scripts.native_evidence_mapping import observation
+        return observation(repo, work, path, mapping)
     if execution is None:
         from scripts.cao_runtime import sha256_file
         relative = path.relative_to(repo).as_posix()
@@ -177,40 +201,48 @@ def read(repo, work, path, *, execution=None):
         if (item.get('id') and item.get('description') and outcome(item.get('status')) == 'passed'
                 and item.get('evidence')):
             coverage.update(gates)
-    declaration = ((work.get('sdd') or {}).get('acceptance') or {}).get('declaration') or {}
-    criterion_coverage = []
-    for criterion in declaration.get('criteria', []):
-        identity = criterion.get('id') if isinstance(criterion, dict) else None
-        matches = []
-        for check in check_records:
-            detail = check.get('check') if isinstance(check.get('check'), dict) else {}
-            named = {check.get('criterion_id'), detail.get('criterion_id')}
-            declared_criteria = check.get('criteria', [])
-            if not isinstance(declared_criteria, list) or any(not isinstance(value, str) for value in declared_criteria):
-                raise ValueError('NATIVE_COMPLETION_CRITERION_MAPPING_INVALID: checks.criteria must be an array of criterion IDs')
-            named.update(declared_criteria)
-            if identity in named:
-                matches.append(check)
-        criterion_coverage.append({'criterion_id': identity,
-            'status': 'passed' if any(outcome(row.get('status')) == 'passed' and 'sdd_acceptance' in row.get('gates', []) for row in matches) else 'missing',
-            'check_ids': sorted({str(row.get('id')) for row in matches if row.get('id')})})
+    criteria = criterion_coverage(work, check_records)
     result = {'adapter': adapter, 'outcome': 'passed', 'identities': identities,
             'evidence_types': types, 'gate_coverage': sorted(coverage),
             'check_records': check_records,
             'checks_observed': checks, 'exit_codes': exit_codes, 'commands': commands,
             'source': path.relative_to(repo).as_posix()}
-    if criterion_coverage:
-        result['criterion_coverage'] = criterion_coverage
+    if criteria:
+        result['criterion_coverage'] = criteria
     return result
 
 
-def validate_coverage(repo, work, reports, observations, gates, *, previous_binding=None):
+def validate_coverage(repo, work, reports, observations, gates, *, previous_binding=None, explicit_gates=False):
     """Result declarations cannot be promoted to checks by CLI gate flags."""
     from scripts.native_execution import receipt_matches
     covered = set()
     for observation in observations:
         validate_references(repo, work, observation, previous_binding=previous_binding)
     if 'sdd_acceptance' in gates:
+        from scripts.orchestration_policy import enabled as provider_owned
+        if provider_owned(work):
+            from copy import deepcopy
+            from scripts.project_context import digest
+            from scripts.acceptance_trace import coverage
+            from scripts.cao_plans import provider_verification_plan_state
+            # Final validation also sees revisions not yet persisted by sync.
+            current_scope = provider_verification_plan_state(repo, work).get('spec_task_scope')
+            scopes = current_scope or (work.get('sdd') or {}).get('spec_task_scope') or {}
+            removed = set()
+            for source, scope in scopes.items():
+                for revision in scope.get('revisions', []):
+                    removed.update('src-' + digest({'path': source, 'text': text})[:24]
+                                   for text in revision.get('removed', []))
+            if removed:
+                candidate = deepcopy(work)
+                candidate.setdefault('sdd', {})['spec_task_scope'] = scopes
+                trace = coverage(repo, candidate)
+                mapped = {identity for identity, entries in trace['mapping'].items() if entries}
+                unresolved = sorted(removed - mapped)
+                if unresolved:
+                    raise ValueError('NATIVE_COMPLETION_SCOPE_CHANGE_UNRESOLVED: map retained source IDs to the actual native acceptance criteria using declaration.criteria[].covers; '
+                                     'run cao acceptance criteria; retained text is revision history, not a requirement to restore old wording: '
+                                     + ', '.join(unresolved))
         declaration = ((work.get('sdd') or {}).get('acceptance') or {}).get('declaration') or {}
         expected = {row.get('id') for row in declaration.get('criteria', []) if isinstance(row, dict) and row.get('id')}
         observed = {row.get('criterion_id') for observation in observations for row in observation.get('criterion_coverage', []) if row.get('status') == 'passed'}
@@ -226,6 +258,10 @@ def validate_coverage(repo, work, reports, observations, gates, *, previous_bind
         from scripts.lifecycle_contract import inputs
         scoped = scoped and identities.get('code_snapshot') == inputs(repo, work)['code_snapshot']
         scoped = scoped and identities.get('requirement_sha256') == work['requirement']['sha256']
+        binding_identity = row.get('mapping_binding') or {}
+        if binding_identity:
+            scoped = binding_identity == {'work_id': work['id'], 'requirement_sha256': work['requirement']['sha256'],
+                                          'code_snapshot': inputs(repo, work)['code_snapshot']}
         if not observed:
             from scripts.native_execution import explain_receipt, receipt_error
             explanation = explain_receipt(repo, work, [ref], binding=previous_binding)
@@ -236,7 +272,52 @@ def validate_coverage(repo, work, reports, observations, gates, *, previous_bind
             covered.add('verification')
     missing = sorted(set(gates) - covered)
     if missing:
-        raise ValueError('NATIVE_COMPLETION_GATE_EVIDENCE_REQUIRED: checks with id, description, status, evidence and gates are required for ' + ', '.join(missing))
+        from scripts.lifecycle_contract import NATIVE_VERIFICATION_GATES
+        from scripts.native_execution import receipts
+        from scripts.review_guidance import launcher_argv
+        from scripts.cao_path import gate_is_auto_derived
+        from scripts.orchestration_policy import enabled as provider_owned
+        required = set((work.get('path_assessment') or {}).get('required_gates', []))
+        baseline = {gate for gate in required - NATIVE_VERIFICATION_GATES if gate_is_auto_derived(gate)}
+        reviews = {gate for gate in required if gate.endswith('_review')}
+        navigation = {
+            'requested_gates': list(gates), 'covered_gates': sorted(covered), 'missing_gates': missing,
+            'gate_origin': 'explicit_bind_flags' if explicit_gates else 'inferred_report_coverage',
+            'default_native_gates': sorted(required & NATIVE_VERIFICATION_GATES),
+            'project_baseline_gates': sorted(baseline),
+            'process_gates': sorted(required - NATIVE_VERIFICATION_GATES - baseline - reviews),
+            'informational_review_gates': sorted(reviews),
+            'next': (('Explicit --gate flags require report evidence for every requested gate. ' if explicit_gates else
+                      'The selected native report coverage requires evidence for every requested gate. ') +
+                     'For default native binding, omit the extra --gate flags; project baseline duties remain subject to cao verify. '
+                     'If an extra native declaration is intentional, draft the missing duties, inspect actual results, '
+                     'record supported judgments with report-record, then bind the returned revision. Draft checks remain pending.'),
+            'next_commands': [],
+        }
+        referenced = {ref.get('path') for ref in reports}
+        referenced.update(ref.get('path') for row in observations for check in row.get('check_records', [])
+                          for ref in check.get('evidence', []) if isinstance(ref, dict))
+        log = None
+        for execution in reversed(receipts(work)):
+            canonical = execution.get('canonical_report')
+            refs = [ref for ref in execution.get('reports', []) if ref.get('path') == canonical]
+            if (canonical in referenced and refs and execution.get('status') == 'passed'
+                    and receipt_matches(repo, work, refs, binding=previous_binding)):
+                log = canonical
+                break
+        if not provider_owned(work):
+            navigation['next'] = ('Correct unintended explicit --gate flags, or provide actual evidence-backed checks for the missing duties. '
+                                  'Preserve the native report format and registered output preparation. Project baseline duties still require cao verify; '
+                                  'process duties and informational reviews are separate from that baseline.')
+        if log and provider_owned(work):
+            argv = launcher_argv() + ['lifecycle', 'report-draft', '--work', work['id'], '--log', log]
+            for gate in missing:
+                argv += ['--gate', gate]
+            navigation['next_commands'].append({'argv': argv,
+                'purpose': 'Only if extra native coverage is intentional: create pending checks for the missing gates; no pass is inferred.'})
+        error = ValueError('NATIVE_COMPLETION_GATE_EVIDENCE_REQUIRED: checks with id, description, status, evidence and gates are required for ' + ', '.join(missing))
+        error.gate_navigation = navigation
+        raise error
     return sorted(covered)
 
 

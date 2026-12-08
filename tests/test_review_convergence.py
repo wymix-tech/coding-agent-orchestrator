@@ -56,7 +56,7 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual(['finding-1', 'native-7'], [item['id'] for item in load_findings(path)])
         self.assertEqual(raw, path.read_text())
 
-    def test_read_only_reviewer_and_missing_backend_preflight(self):
+    def historical_read_only_reviewer_and_missing_backend_preflight(self):
         path = self.repo / '.pi/agents/reviewer.md'
         path.parent.mkdir(parents=True)
         path.write_text('---\nname: reviewer\ntools: read, grep\n---\nReview.')
@@ -88,7 +88,7 @@ class ExtractionTests(unittest.TestCase):
         self.assertFalse(summarize({'ok': True, 'ready': False, 'blockers': ['stale']})['ready'])
         self.assertEqual({'ok': True, 'sessions': ['session']}, summarize({'ok': True, 'sessions': ['session']}))
 
-    def test_cosmetic_edits_do_not_reset_retry_and_identical_requests_pause(self):
+    def historical_cosmetic_edits_do_not_reset_retry_and_identical_requests_pause(self):
         work = {'id': 'work-1', 'sdd': {'native_reviews': {'gap': {'id': 'review-1', 'input_sha256': 'input'}}}}
         args = argparse.Namespace(review_action='classify', layer='gap', report='triage.json')
         path = self.repo / args.report
@@ -103,7 +103,7 @@ class ExtractionTests(unittest.TestCase):
         self.assertIsNone(paused_failure(self.repo, work, args))
 
 
-    def test_corrected_raw_findings_unpause_an_unchanged_triage_request(self):
+    def historical_corrected_raw_findings_unpause_an_unchanged_triage_request(self):
         work = {'id': 'work-1', 'sdd': {'native_reviews': {'gap': {'id': 'review-1', 'input_sha256': 'input'}}}}
         args = argparse.Namespace(review_action='classify', layer='gap', report='triage.json')
         (self.repo / 'triage.json').write_text(json.dumps({'findings_file': 'raw.md'}))
@@ -145,7 +145,7 @@ class ReviewIntegrationTests(unittest.TestCase):
             self.assertEqual('allow', result['decision'], result)
             t.hook('post_tool', **args)
 
-    def test_two_passed_layers_refresh_shared_stale_execution_without_reviewers(self):
+    def historical_two_passed_layers_refresh_shared_stale_execution_without_reviewers(self):
         from scripts.cao_runtime import config, sha256_file, verification_scripts
         t = self.t
         t.run_cli('lifecycle', 'migrate')
@@ -202,7 +202,7 @@ class ReviewIntegrationTests(unittest.TestCase):
                 self.assertEqual(before[layer][field], after[layer][field])
         self.assertEqual(t.run_cli('sdd', 'review', 'status')['review_counts']['total_task_count'], len(packages))
 
-    def test_resolution_report_check_uses_submit_contract_without_state_changes(self):
+    def historical_resolution_report_check_uses_submit_contract_without_state_changes(self):
         t = self.t
         packages = self.fixture.prepare('--external-session')['reviews']
         for number, package in enumerate(packages):
@@ -235,7 +235,7 @@ class ReviewIntegrationTests(unittest.TestCase):
         self.assertEqual('$.findings[0].evidence', checked['diagnostics'][0]['field'])
         self.assertEqual(before, t.work())
 
-    def test_coordinator_attaches_actual_child_and_drafts_original_report(self):
+    def historical_coordinator_attaches_actual_child_and_drafts_original_report(self):
         t = self.t
         package = self.package()
         out = self.child(package)
@@ -256,7 +256,7 @@ class ReviewIntegrationTests(unittest.TestCase):
         status = t.run_cli('sdd', 'review', 'status')
         self.assertTrue(status['acceptance_preflight']['ready'])
 
-    def test_host_binding_collection_and_classification_without_shell(self):
+    def historical_host_binding_collection_and_classification_without_shell(self):
         t = self.t
         package = self.package()
         started = t.hook('subagent_start', subagent_id='auto-reviewer', model='fixture-model',
@@ -293,7 +293,7 @@ class ReviewIntegrationTests(unittest.TestCase):
         t.run_cli('sdd', 'review', 'classify', '--layer', package['layer'], '--report', drafted['report'])
         self.assertEqual('classified', t.run_cli('sdd', 'review', 'diagnose', '--layer', package['layer'])['phase'])
 
-    def test_unobserved_child_or_model_cannot_be_attached(self):
+    def historical_unobserved_child_or_model_cannot_be_attached(self):
         t = self.t
         package = self.package()
         args = ['sdd', 'review', 'attach', '--reviewer-session', 'missing-child', '--layer', package['layer'],
@@ -303,7 +303,7 @@ class ReviewIntegrationTests(unittest.TestCase):
         args[args.index('missing-child')] = 'wrong-model'
         self.assertEqual('NATIVE_REVIEW_MODEL_UNOBSERVED', t.run_cli(*args, expected=2)['error'])
 
-    def test_mapping_only_change_preserves_review_inputs_but_standards_do_not(self):
+    def historical_mapping_only_change_preserves_review_inputs_but_standards_do_not(self):
         t = self.t
         from scripts.cao_snapshot import code_snapshot
         before = review_inputs(t.repo, t.work(), code_snapshot)
@@ -318,7 +318,7 @@ class ReviewIntegrationTests(unittest.TestCase):
         t.run_cli('sdd', 'acceptance', 'configure', '--declaration', 'acceptance.json', '--replace')
         self.assertNotEqual(before, review_inputs(t.repo, t.work(), code_snapshot))
 
-    def test_mapping_change_after_resolve_reuses_the_passed_native_reviews(self):
+    def historical_mapping_change_after_resolve_reuses_the_passed_native_reviews(self):
         t = self.t
         packages = self.fixture.prepare('--external-session')['reviews']
         reports = []
@@ -356,7 +356,7 @@ class ReviewIntegrationTests(unittest.TestCase):
         for package in packages:
             self.assertEqual(package['run_id'], t.work()['sdd']['native_reviews'][package['layer']]['id'])
 
-    def test_prepare_catches_missing_coverage_before_creating_tickets(self):
+    def historical_prepare_catches_missing_coverage_before_creating_tickets(self):
         t = self.t
         raw = json.loads((t.repo / 'acceptance.json').read_text())
         raw['criteria'][0]['covers'] = ['src-not-present']
@@ -367,7 +367,7 @@ class ReviewIntegrationTests(unittest.TestCase):
         self.assertEqual('TASK_ACCEPTANCE_COVERAGE_INCOMPLETE', out['error'])
         self.assertFalse(t.work()['sdd'].get('native_reviews'))
 
-    def test_reviewer_check_runs_in_copy_and_does_not_satisfy_gates(self):
+    def historical_reviewer_check_runs_in_copy_and_does_not_satisfy_gates(self):
         t = self.t
         t.write('review_test.py', "from pathlib import Path\nPath('target').mkdir()\nPath('target/result').write_text('generated')\nprint('observed failure')\nraise SystemExit(1)\n")
         package = self.package()
@@ -387,7 +387,7 @@ class ReviewIntegrationTests(unittest.TestCase):
         self.assertFalse(work.get('verification'))
         self.assertFalse(work.get('gate_status'))
 
-    def test_review_check_releases_the_state_lock_before_executing_tests(self):
+    def historical_review_check_releases_the_state_lock_before_executing_tests(self):
         from concurrent.futures import ThreadPoolExecutor
         from contextlib import redirect_stdout
         from io import StringIO
@@ -406,7 +406,7 @@ class ReviewIntegrationTests(unittest.TestCase):
         with patch('scripts.review_checks.run_check', side_effect=execute), redirect_stdout(StringIO()):
             self.assertEqual(0, cmd_sdd_review(args))
 
-    def test_summary_cli_keeps_error_and_exit_code(self):
+    def historical_summary_cli_keeps_error_and_exit_code(self):
         t = self.t
         package = self.package()
         out = t.run_cli('sdd', 'review', 'attach', '--layer', package['layer'], '--run', package['run_id'],

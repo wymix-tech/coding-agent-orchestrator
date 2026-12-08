@@ -46,10 +46,10 @@ If the Pi bridge itself is unavailable, follow [Pi gate failure and recovery](pi
 Enabled projects block dangerous operations without a trusted decision; the offline recovery
 exceptions are deliberately narrower than the healthy core policy.
 
-For unavailable historical BMAD workflow/implementation observation, use only the
-existing audited `--allow-unverified --reason` exception where the CLI supports
-it; do not invent historical execution or use a renderer as workflow execution.
-Preserve Work progress while recording current reviewed evidence.
+Preserve unavailable historical BMAD observations and audited exceptions as history.
+For active/suspended Work, preview explicit [policy migration](orchestration-policy.md)
+and bind actual current evidence. Do not invent past execution or use a renderer as
+workflow execution; new-policy recovery does not need an unverified exception.
 
 Pi allows bounded CAO bootstrap/list/help, descriptor redirection and limited Git
 inspection before Work exists; associated product or managed-state writes remain

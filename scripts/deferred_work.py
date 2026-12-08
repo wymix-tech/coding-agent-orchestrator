@@ -23,11 +23,16 @@ def defer(args):
                 error = ValueError('REQUIREMENT_CHANGED_REANCHOR_REQUIRED')
                 error.next_instruction = recovery_instruction(existing)
                 raise error
+            if getattr(args, 'request_source', None):
+                from scripts.request_binding import bind_source
+                from scripts.cao_providers import host_session_identity
+                bind_source(repo, existing, args.request_source, host_session_identity(getattr(args, 'host', None)))
             return existing
         provider = args.sdd_provider or (config(repo).get('sdd') or {}).get('provider')
         if provider not in {'bmad', 'openspec', 'speckit'}:
             raise ValueError('SDD_SELECTION_REQUIRED')
         work = {'version': 1, 'lifecycle_contract': 2, 'id': wid,
+                'orchestration_policy': config(repo).get('orchestration_policy', 'provider-owned-v1'),
                 'title': args.title or path.stem, 'status': 'todo',
                 'requirement': requirement_evidence(repo, path),
                 "requirement_original_base64": base64.b64encode(path.read_bytes()).decode(),
@@ -36,6 +41,10 @@ def defer(args):
                 'resume': {'summary': 'Queued request; execution has not started.', 'completed': [], 'pending': []},
                 'decisions': [], 'blockers': [], 'verification': None,
                 'deferred_scopes': args.scope, 'created_at': now()}
+        from scripts.request_binding import select_source
+        from scripts.cao_providers import host_session_identity
+        work['request_binding'] = select_source(repo, work['requirement'], getattr(args, 'request_source', None),
+                                                host_session_identity(getattr(args, 'host', None)))
         queue_event(work, {'event': 'work.queued', 'work_item_id': wid})
         save_work(repo, work)
         return work

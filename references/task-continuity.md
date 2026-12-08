@@ -1,6 +1,6 @@
 # Task continuity and evidence transfer
 
-Contents: Requests; Checkpoints; Recovery; Switches; Evidence; Host coverage.
+Contents: Requests; Checkpoints; Recovery; Interrupted implementation; Switches; Evidence; Host coverage.
 
 ## Requests
 
@@ -34,6 +34,18 @@ amend can recover the retained anchored original; legacy Work without retained
 bytes needs its exact original restored from an audited source. Provider selection remains explicit.
 
 ## Checkpoints
+
+For a retryable main-session checkpoint, supply `--event-id <request-id>`.
+The ID is scoped to its Work: identical retries do not append notes again,
+and changed content under the same ID is rejected. Recording failures return
+the event ID and a retry instruction; they never certify completion.
+
+Under `provider-owned-v1`, an explicit observed pause intent is stored on the
+Work before updating session continuation metadata. It survives session changes
+and questions. An explicit current-user execute intent can clear it; merely
+inspecting/resuming context cannot. This records user intent, not termination
+of an outstanding process. Activation and continuation use actual running or
+unknown writer facts; an active child session label alone is not a live writer.
 
 SDD remains the native task authority. CAO coordination items do not mark native
 tasks done. Inspect source-qualified native unit IDs using `resume --check`.
@@ -82,6 +94,41 @@ and processes. After establishing the result, record the inspection with
 --evidence <inspection-file> --reason <basis> --resolution observed-complete`
 (or `observed-stopped`). This is explicitly an agent declaration, not a process
 receipt or gate approval. Never declare an active process stopped merely to switch.
+
+### Interrupted implementation
+
+Host interruption/recovery context separates tool-reported successful targets,
+failed/unfinished calls with unknown side effects, and current files confirmed
+against the existing Work-start or Git baseline. A failed tool may already have
+changed files. No final output never means no changes. Baseline changes may
+include other writers and do not establish which child caused them. NO_VCS uses
+the retained Work-start baseline; missing baselines, disabled observations,
+quotas and scan/window limits are disclosed, never reported as a clean tree.
+
+Inspect actual files and the existing child/plugin status before resuming the
+approved native task. An active Session is not a live-process certificate; a
+failed parent tool result is not a child shutdown receipt. Do not launch a second
+writer, replay unknown effects, reset the Work or automatically roll back partial
+changes. Preserve the original request, approval and native evidence boundaries.
+The last recorded verification is historical until its freshness is rechecked.
+Diagnostic recovery summaries grant no test, review, acceptance or write rights.
+Calls present only in an interrupted assistant response are unconfirmed metadata,
+not tool-start facts; their paths never establish that execution occurred.
+Use `cao runtime events --work <id> --limit 20` for paged original observations.
+
+If the implementation launch returned/was interrupted before any child could be
+observed, inspect the plugin run and actual files, then explicitly record:
+
+```bash
+cao runtime settle-launch --work <id> --host pi --session <coordinator> --call <launch-call> --resolution observed-stopped --evidence <inspection.json> --reason "<actual checks>"
+```
+
+The JSON inspection uses the same host/session_id/tool_call_id/resolution and
+observations fields as settle-effect. This preserves an agent declaration, not
+process termination or completion proof. A known active child cannot be declared
+stopped this way. The command does not execute a retry; unfinished child effects
+still require their own inspected settle-effect resolution. Existing completed
+tool calls keep settle-effect's already_resolved behavior.
 
 ## Switches
 
@@ -194,6 +241,61 @@ host effects is only relevant when that is the recorded blocker.
 
 Switch/handoff previews and handoff creation show bounded summaries by default.
 Use `--full-json` to inspect complete snapshots; full durable handoffs and operation
-journals retain original manifests. Installation files and unrelated historical
+journals retain original manifests. Default overflow navigation uses a complete
+bounded `next --work <id>` command, not an automatic full-state dump. A status for
+non-active Work retains that selected identity. Child bootstrap/status/next always
+show only the observed assignment, even with `--full-json`; this is navigation,
+not a way to acquire coordinator or write authority. Installation files and unrelated historical
 files may remain in conservative freshness manifests; hiding them in the summary
 does not remove them from evidence or silently relax invalidation rules.
+
+Native design continuity: keep confirmed requirements and design in the selected provider's actual SPEC; generic brainstorming does not require a duplicate design artifact. Before referencing extra documents, verify their successful writes under current permissions. Required context must exist inside repository boundaries; ordinary prose references remain diagnostics. Recompute the current action after routing instead of retaining a planning-only restriction.
+
+### Observed request sources and compaction
+
+Prompt guidance exposes the current host-observed `user-...` source ID. Select
+its actual development request with `cao start --requirement <file>
+--request-source <id>`. A status question is not the original development
+request. Installation recovery retains its original source across restart only
+when a pending provider restart was actually acknowledged by the new primary
+startup/reload session. Same-host identity, resume/new-session events and “continue”
+alone do not establish reception; explicit `--request-source` uses the same check
+as the default recovery branch. Consumed pending requests cannot be reused this way.
+Legacy/unbound file starts retain `requirement-file` provenance instead of
+consuming an unrelated pending message.
+
+A received handoff can preserve the original source only for the same Work,
+requirement, current execution generation and active primary receiving session.
+The association retains the original owner and separate reception identity. This
+is source provenance, never continuation intent, scope change or native approval.
+
+Repair an association through `cao request bind --work <id> --source <id>`.
+Use the current host session environment, or explicit `--host <host>
+--session <native-session-id>`; sources from unrelated sessions are rejected.
+The command retains prior associations and does not amend requirement scope.
+
+After selecting the Work and understanding the latest user instruction, declare
+its current execution scope with `cao request intent --work <id> --source <id>
+--intent execute` (or `plan`, `query`, `pause`). The source must be the current
+observed input in the same primary session and real user turn. This is an
+agent declaration about continuation only, never user approval or gate evidence.
+Use execute only for an actual request to implement/continue the existing task;
+unknown intent and any question/pause must not be labeled execute. A new user
+input or an observed question answer invalidates the prior declaration; declaring again does not reset the
+one-correction-per-turn budget. A later “continue” may refer to the existing
+request, but never grants new scope or approval.
+
+Pi restores current Work navigation after successful compaction. Summaries and
+old preparation restrictions are background; current user instructions and
+current domain action determine what happens next. Normal unfinished Work only
+produces a reminder. A real user turn explicitly declared execute may receive
+one continuation after a route transition or compaction, only during initial
+native workflow and with no waiting question, actual writer conflict,
+pause, blocker or abort. An active child label alone does not establish process liveness. Missing host capability or turn identity falls back to the
+reminder. Automatic retries and compaction do not create a new user turn.
+
+For a completed Work, the current continuity view gives the historical completion
+result and no further native action. Repeating `cao done --work <same-id>`
+acknowledges `already_completed` without rerunning checks or closing again.
+This acknowledges the original result; it does not certify later filesystem
+changes. Use explicit reopen or a new Work for further product changes.

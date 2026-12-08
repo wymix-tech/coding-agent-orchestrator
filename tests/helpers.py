@@ -137,34 +137,26 @@ def fixture_native_review_source(repo):
 
 
 def fixture_native_review(repo, run, wid=None, reviewer_cli=None):
-    """Recorded, independently executed local review fixture; not a real model review."""
-    import tempfile
+    """Coordinator-reported local fixture result, without CAO reviewer control."""
+    import uuid
     repo = pathlib.Path(repo)
-    source = fixture_native_review_source(repo)
-    args = ['sdd','review','begin','--restart','--layer','blind-hunter','--model','fixture-model','--instructions',source.relative_to(repo).as_posix()]
-    if wid: args += ['--work',wid]
-    rc,out = run(repo,*args);assert rc==0,out
-    ticket=out['review'];directory=repo/'_bmad-output/review-fixture';directory.mkdir(parents=True,exist_ok=True)
-    reviewer = bind_fixture_reviewer(repo, ticket, 'blind-hunter', 'fixture-model', reviewer_cli)
-    with tempfile.TemporaryDirectory() as d:
-        script=pathlib.Path(d)/'reviewer.py'
-        script.write_text("from pathlib import Path\nimport sys\np=Path(sys.argv[1])\nassert p.is_dir()\nprint('- F1: Independently inspect the local fixture source and verification setup.')\n")
-        findings=subprocess.check_output([sys.executable,str(script),str(repo)],text=True)
-    raw=directory/'findings.md';raw.write_text(findings)
-    publish_fixture_review(repo, reviewer, findings, reviewer_cli)
-    draft_args = ['sdd', 'review', 'draft', '--layer', 'blind-hunter']
-    if wid: draft_args += ['--work', wid]
-    rc, draft = run(repo, *draft_args)
-    assert rc == 0, draft
-    report = repo / draft['report']
-    value = json.loads(report.read_text())
-    for finding in value['findings']:
-        finding.update(verdict='false', disposition='reject',
-            evidence='A separate local Python process inspected the fixture directory; this fixture does not assert expert semantic review.')
-    report.write_text(json.dumps(value))
-    args=['sdd','review','submit','--layer','blind-hunter','--report',report.relative_to(repo).as_posix()]
-    if wid:args+=['--work',wid]
-    rc,out=run(repo,*args);assert rc==0,out
+    directory = repo / '_bmad-output/review-fixture'
+    directory.mkdir(parents=True, exist_ok=True)
+    request = uuid.uuid4().hex
+    metadata = directory / 'metadata.json'
+    metadata.write_text(json.dumps({'request_id': request, 'provider': 'bmad',
+        'reviews': [{'key': 'fixture', 'name': 'Fixture inspection', 'scope': 'Local test source'}]}))
+    identity = ['--work', wid] if wid else []
+    rc, out = run(repo, 'sdd', 'review', 'announce', '--input', str(metadata), *identity)
+    assert rc == 0, out
+    review = out['reviews'][0]['id']
+    report = directory / 'findings.md'
+    report.write_text('Local fixture inspected. This fixture does not claim expert semantic review.\n')
+    metadata.write_text(json.dumps({'request_id': request + '-result', 'status': 'completed',
+        'outcome': 'approved', 'summary': 'Local fixture recorded by coordinator',
+        'references': [{'path': report.relative_to(repo).as_posix()}]}))
+    rc, out = run(repo, 'sdd', 'review', 'record', '--review', review, '--input', str(metadata), *identity)
+    assert rc == 0, out
     return report
 
 
@@ -223,6 +215,9 @@ def provision_fixture_background(repo):
     # This helper models projects initialized before architecture adoption.
     cfg.pop('architecture_policy', None)
     cfg.setdefault('lifecycle_contract', 1)
+    # These shared fixtures exercise historical protocol behavior. New-policy
+    # tests explicitly migrate or remove this fixture-only configuration.
+    cfg.setdefault('orchestration_policy', 'legacy')
     cfg.setdefault('verification', {})['context_binding'] = verification_binding(repo)
     if not cfg['verification'].get('scripts'):
         baseline = repo / 'acceptance-tests/test_acceptance.py'

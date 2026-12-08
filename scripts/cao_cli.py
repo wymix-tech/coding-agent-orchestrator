@@ -68,6 +68,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--full-json", action="store_true", help="Complete machine JSON including evidence detail (accepted anywhere)")
     p.add_argument("--compact-json", action="store_true", help="Compact JSON; preserves errors and exit status (accepted anywhere)")
     sub = p.add_subparsers(dest="command", required=True)
+    from scripts.orchestration_policy import register as register_orchestration
+    register_orchestration(sub)
     from scripts.implementation_evidence import register_parser as register_evidence_parser
     register_evidence_parser(sub)
     from scripts.work_operations import register_parser as register_switch_parser
@@ -83,6 +85,14 @@ def build_parser() -> argparse.ArgumentParser:
     register_project_parser(sub)
     from scripts.acceptance_summary import register_parser as register_acceptance_parser
     register_acceptance_parser(sub)
+    from scripts.project_installation import command as install_project, SOURCE
+    sp = sub.add_parser("project-install", help="Preview or install the runtime file set into a project")
+    sp.add_argument("--repo", required=True)
+    sp.add_argument("--source", default=str(SOURCE))
+    sp.add_argument("--adopt", action="store_true", help="Back up and replace explicitly reported runtime path conflicts")
+    sp.add_argument("--apply", action="store_true")
+    sp.add_argument("--host", choices=sorted(HOST_ADAPTER_META))
+    sp.set_defaults(fn=install_project)
     sp = sub.add_parser("init"); sp.add_argument("--repo", default="."); sp.add_argument("--sdd", default=None); sp.add_argument("--language", default=None, help="User language / locale for conversation and all SDD artifacts, e.g. zh-CN or en-US"); sp.add_argument("--verify-script", action="append", default=None, help="Project verification script command; repeat for multiple scripts"); sp.add_argument("--test-script", action="append", default=None, help="Required verification script declaring the tests gate; repeat for multiple test suites"); sp.add_argument("--verify-command", action="append", default=None, help=argparse.SUPPRESS); sp.add_argument("--host", choices=sorted(HOST_ADAPTER_META), default=None, help="Coding-agent host whose hooks are wired during initialization"); sp.add_argument("--force", action="store_true"); sp.set_defaults(fn=cmd_init)
     host = sub.add_parser("host", help="Wire or inspect the coding-agent host hooks for this project")
     host_sub = host.add_subparsers(dest="host_command", required=True)
@@ -151,65 +161,25 @@ def build_parser() -> argparse.ArgumentParser:
         sp.set_defaults(fn=cmd_sdd_approval)
     sp = sdd_sub.add_parser("sync", help="Synchronize native progress and implementation blockers")
     sp.add_argument("--repo", default="."); sp.add_argument("--work"); sp.set_defaults(fn=cmd_sdd_sync)
-    review = sdd_sub.add_parser("review", help="Record independent native reviews and pre-patch dispatch classification")
+    from scripts.sdd_review_records import command as review_records_command
+    review = sdd_sub.add_parser("review", help="Coordinator-reported SDD review metadata and results; no execution gates")
     review_sub = review.add_subparsers(dest="review_action", required=True)
-    for name in ("begin", "attach", "submit", "classify", "resolve", "findings", "prepare", "import", "status", "check", "draft", "classify-batch", "loopback", "diagnose", "recover", "resume", "resolution-draft", "report-check", "report-prepare", "report-update", "amend", "migrate"):
+    for name in ("announce", "record", "status", "diagnose", "migrate", "begin", "attach", "submit", "classify", "resolve", "prepare", "launch", "findings", "import", "check", "draft", "classify-batch", "loopback", "recover", "resume", "resolution-draft", "report-check", "report-prepare", "report-update", "amend"):
         sp = review_sub.add_parser(name)
         sp.add_argument("--repo", default="."); sp.add_argument("--work")
-        if name not in {'findings', 'prepare', 'status', 'classify-batch', 'loopback', 'resume', 'migrate'}:
-            sp.add_argument("--layer", required=True)
-        if name in {"begin", "prepare"}:
-            sp.add_argument("--model", help="Explicit supported reviewer model; default is the current host-observed coordinator model"); sp.add_argument("--instructions", required=True)
-            sp.add_argument('--restart', action='store_true', help='Explicitly replace a failed current dispatch ticket')
-            sp.add_argument('--restart-reason', help='Required to replace recoverable unchanged-input evidence')
-            if name == 'prepare':
-                capability = sp.add_mutually_exclusive_group()
-                capability.add_argument('--agent-definition', help='Actual installed agent definition under .pi/agents or .agents/agents')
-                capability.add_argument('--external-session', action='store_true', help='Prepare independent external-host handoff; adapter is verified on attach')
-        elif name == 'findings':
-            sp.add_argument('--source', required=True, help='Unmodified native Markdown list or JSON findings under _bmad-output')
-        elif name in {'draft', 'recover'}:
-            sp.add_argument('--source', required=name == 'recover', help='Original findings; draft defaults to canonical collected evidence')
-        elif name == 'loopback':
-            sp.add_argument('--extend', action='store_true', help='Record additional exact files discovered during the active native replan; preserves the old round')
-            sp.add_argument('--reason', required=True)
-            sp.add_argument('--keep', required=True, help='Native KEEP instructions retained before reverting')
-            sp.add_argument('--path', action='append', required=True, help='Exact product file to revert/reimplement; repeat for all affected files')
-        elif name == 'migrate':
+        if name in {"announce", "record"}:
+            sp.add_argument("--input", required=True)
+        if name == "record":
+            sp.add_argument("--review", required=True)
+        if name in {"status", "diagnose"}:
+            sp.add_argument("--history", action="store_true")
+            sp.add_argument("--layer")
+            sp.add_argument("--limit", type=int, default=20)
+        if name == "migrate":
             mode = sp.add_mutually_exclusive_group(required=True)
-            mode.add_argument('--check', action='store_true')
-            mode.add_argument('--apply', action='store_true')
-            mode.add_argument('--rollback', help='Restore an unchanged upgrade checkpoint by migration ID')
-        elif name in {'report-update', 'amend'}:
-            sp.add_argument('--report', required=True)
-            patch_input = sp.add_mutually_exclusive_group(required=True)
-            patch_input.add_argument('--patch-file', help='Semantic JSON patch with expected report SHA-256')
-            patch_input.add_argument('--patch-json', help='Inline semantic JSON patch; no authoring file needed')
-        elif name == 'report-check':
-            sp.add_argument('--report', required=True, help='Check a repair report without changing lifecycle state')
-        elif name == 'report-prepare':
-            sp.add_argument('--output', required=True)
-            sp.add_argument('--adopt', action='store_true', required=True)
-        elif name == 'resolution-draft':
-            sp.add_argument('--output', help='Custom JSON output in the current layer bundle')
-            sp.add_argument('--refresh', action='store_true', help='Refresh review snapshot and require new verification while preserving assertions')
-        elif name == 'resume':
-            sp.add_argument('--layer', action='append', help='Recover only these layers; default is all active layers')
-            sp.add_argument('--transcript', action='append', default=[], help='Bound native session archive to search by observed final-message hash')
-        elif name in {'status', 'diagnose'}:
-            if name == 'status':
-                sp.add_argument('--history', action='store_true', help='Include review history explicitly')
-                sp.add_argument('--limit', type=int, choices=range(1, 101), default=20)
-        elif name == 'check':
-            sp.add_argument('--reviewer-session', help='Coordinator runs a check for its bound observed reviewer child')
-            sp.add_argument('--script', required=True, help='Configured verification script name; executes in a temporary copy')
-        elif name == 'attach':
-            sp.add_argument('--reviewer-session', help='Coordinator binds an observed read-only child before review')
-            sp.add_argument('--run', required=True); sp.add_argument('--input-sha256', required=True)
-            sp.add_argument('--model', required=True)
-        else:
-            sp.add_argument("--report", required=True)
-        sp.set_defaults(fn=cmd_sdd_review)
+            mode.add_argument("--check", action="store_true")
+            mode.add_argument("--apply", action="store_true")
+        sp.set_defaults(fn=review_records_command)
     acceptance = sdd_sub.add_parser("acceptance", help="Independent SDD final acceptance for full paths")
     acceptance_sub = acceptance.add_subparsers(dest="acceptance_action", required=True)
     for name in ("configure", "show", "run", "begin", "submit", "protocol"):
@@ -286,14 +256,23 @@ def build_parser() -> argparse.ArgumentParser:
     from scripts.native_report_draft import command as native_report_draft
     sp = lifecycle_sub.add_parser('report-draft')
     sp.add_argument('--repo', default='.'); sp.add_argument('--work'); sp.add_argument('--log', required=True)
-    sp.add_argument('--output', required=True); sp.add_argument('--check-id', required=True); sp.add_argument('--description', required=True)
-    sp.add_argument('--gate', action='append', required=True); sp.set_defaults(fn=native_report_draft)
+    sp.add_argument('--output'); sp.add_argument('--check-id'); sp.add_argument('--description')
+    sp.add_argument('--gate', action='append'); sp.set_defaults(fn=native_report_draft)
+    from scripts.derived_evidence import record as record_derived_evidence
+    sp = lifecycle_sub.add_parser('report-record')
+    sp.add_argument('--repo', default='.'); sp.add_argument('--work'); sp.add_argument('--draft', required=True); sp.add_argument('--input', required=True)
+    sp.set_defaults(fn=record_derived_evidence)
     sp = lifecycle_sub.add_parser('report-prepare')
     sp.add_argument('--repo', default='.'); sp.add_argument('--work'); sp.add_argument('--output', required=True)
     sp.set_defaults(fn=native_report_draft, prepare=True)
     sp = lifecycle_sub.add_parser("events", help="List lifecycle events from native SDD reconciliation and CAO transitions")
     sp.add_argument("--repo", default="."); sp.add_argument("--work"); sp.add_argument("--limit", type=int, default=100); sp.set_defaults(fn=cmd_lifecycle_events)
-    sp = sub.add_parser("start"); sp.add_argument("--defer", action="store_true"); sp.add_argument("--repo", default="."); sp.add_argument("--requirement"); sp.add_argument("--title", default=None, help="Human-readable Work Item title; overrides the requirement filename"); sp.add_argument("--sdd-ref"); sp.add_argument("--sdd-provider", choices=sorted(SDD_CATALOG)); sp.add_argument("--host", choices=["claude-code", "codex", "pi"], default=None, help="Current coding-agent host; used to attach the runtime Session"); sp.add_argument("--replace", action="store_true"); sp.add_argument("--reopen", action="store_true"); sp.add_argument("--scope", action="append"); sp.set_defaults(fn=cmd_start)
+    from scripts.request_binding import command as request_command
+    sp = sub.add_parser("request", help="Bind an observed user request without changing requirement scope")
+    sp.add_argument("request_action", choices=["bind", "intent"]); sp.add_argument("--intent", choices=["execute", "plan", "query", "pause"]); sp.add_argument("--source", required=True)
+    sp.add_argument("--repo", default="."); sp.add_argument("--work"); sp.add_argument("--host", choices=["pi", "codex", "claude-code"]); sp.add_argument("--session")
+    sp.set_defaults(fn=request_command)
+    sp = sub.add_parser("start"); sp.add_argument("--request-source", help="Observed user input ID for this requirement"); sp.add_argument("--defer", action="store_true"); sp.add_argument("--repo", default="."); sp.add_argument("--requirement"); sp.add_argument("--title", default=None, help="Human-readable Work Item title; overrides the requirement filename"); sp.add_argument("--sdd-ref"); sp.add_argument("--sdd-provider", choices=sorted(SDD_CATALOG)); sp.add_argument("--host", choices=["claude-code", "codex", "pi"], default=None, help="Current coding-agent host; used to attach the runtime Session"); sp.add_argument("--replace", action="store_true"); sp.add_argument("--reopen", action="store_true"); sp.add_argument("--scope", action="append"); sp.set_defaults(fn=cmd_start)
     path = sub.add_parser("path", help="Assess and inspect the minimum-safe execution path")
     path_sub = path.add_subparsers(dest="path_command", required=True)
     sp = path_sub.add_parser("assess", help="Record an Agent's lightweight scope/risk assessment")
@@ -334,7 +313,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--apply", action="store_true"); sp.set_defaults(fn=cmd_instructions_update)
     sp = sub.add_parser("next"); sp.add_argument("--repo", default="."); sp.add_argument("--work"); sp.set_defaults(fn=cmd_next)
     sp = sub.add_parser("resume"); sp.add_argument("--check", action="store_true"); sp.add_argument("--repo", default="."); sp.add_argument("--work"); sp.add_argument("--host", default="unknown"); sp.add_argument("--session"); sp.add_argument("--reactivate", action="store_true"); sp.set_defaults(fn=cmd_resume)
-    sp = sub.add_parser("checkpoint"); sp.add_argument("--item"); sp.add_argument("--resolve"); sp.add_argument("--cancel"); sp.add_argument("--unit"); sp.add_argument("--read", action="append", default=[]); sp.add_argument("--repo", default="."); sp.add_argument("--work"); sp.add_argument("--session"); sp.add_argument("--host", choices=["claude-code", "codex", "pi"]); sp.add_argument("--step"); sp.add_argument("--next"); sp.add_argument("--next-type", choices=sorted(ACTION_TYPES), default="agent"); sp.add_argument("--command"); sp.add_argument("--summary"); sp.add_argument("--completed"); sp.add_argument("--pending"); sp.set_defaults(fn=cmd_checkpoint)
+    sp = sub.add_parser("checkpoint"); sp.add_argument("--event-id"); sp.add_argument("--item"); sp.add_argument("--resolve"); sp.add_argument("--cancel"); sp.add_argument("--unit"); sp.add_argument("--read", action="append", default=[]); sp.add_argument("--repo", default="."); sp.add_argument("--work"); sp.add_argument("--session"); sp.add_argument("--host", choices=["claude-code", "codex", "pi"]); sp.add_argument("--step"); sp.add_argument("--next"); sp.add_argument("--next-type", choices=sorted(ACTION_TYPES), default="agent"); sp.add_argument("--command"); sp.add_argument("--summary"); sp.add_argument("--completed"); sp.add_argument("--pending"); sp.set_defaults(fn=cmd_checkpoint)
     sp = sub.add_parser("decision"); sp.add_argument("--repo", default="."); sp.add_argument("--work"); sp.add_argument("--decision", required=True); sp.add_argument("--reason"); sp.add_argument("--scope"); sp.add_argument("--supersedes"); sp.set_defaults(fn=cmd_decision)
     sp = sub.add_parser("block"); sp.add_argument("--repo", default="."); sp.add_argument("--work"); sp.add_argument("--reason", required=True); sp.add_argument("--resolution"); sp.add_argument("--suspend", action="store_true"); sp.set_defaults(fn=cmd_block)
     sp = sub.add_parser("unblock"); sp.add_argument("--repo", default="."); sp.add_argument("--work", required=True); sp.add_argument("--blocker"); sp.set_defaults(fn=cmd_unblock)
@@ -401,7 +380,19 @@ def main(argv: list[str] | None = None) -> int:
         agent_output = ('--agent-json' in arguments or (not compact and os.environ.get('CAO_OUTPUT_MODE') == 'agent')) and '--full-json' not in arguments
         from scripts.cli_output import strip_output_flags
         arguments = strip_output_flags(arguments)
+        retired_reviews = {'begin', 'attach', 'submit', 'classify', 'resolve', 'prepare', 'launch',
+                           'findings', 'import', 'check', 'draft', 'classify-batch', 'loopback',
+                           'recover', 'resume', 'resolution-draft', 'report-check', 'report-prepare',
+                           'report-update', 'amend'}
+        if arguments[:2] == ['sdd', 'review'] and len(arguments) > 2 and arguments[2] in retired_reviews:
+            print(json.dumps({'ok': False, 'error': 'SDD_REVIEW_EXECUTION_CONTROL_RETIRED',
+                              'next': 'SDD and Host own review execution. Use sdd review announce, record, or status in the main session.'}))
+            return 2
         args = build_parser().parse_args(arguments)
+        if getattr(args, "orchestration_command", None) is not None:
+            return args.fn(args)
+        if getattr(args, "command", None) == "project-install":
+            return args.fn(args)
         args.full_json = '--full-json' in list(sys.argv[1:] if argv is None else argv)
         if getattr(args, "check", False) and args.command == "switch":
             return args.fn(args)
@@ -429,6 +420,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         repair_or_read = repair_or_read or getattr(args, 'conformance_action', None) in {'show', 'check'} or getattr(args, 'knowledge_action', None) in {'list', 'show'}
         repair_or_read = repair_or_read or getattr(args, 'delegation_action', None) in {'schema', 'validate', 'show', 'register', 'launch', 'decode'}
+        repair_or_read = repair_or_read or getattr(args, "review_action", None) is not None
         if not repair_or_read:
             host = getattr(args, "host", None)
             restart = restart_state(repo_root(args.repo), host if host in HOST_ADAPTER_META else detect_current_host())
@@ -449,10 +441,12 @@ def main(argv: list[str] | None = None) -> int:
                     print(json.dumps({'ok': False, 'error': prerequisite['reason'], 'next': prerequisite}))
                     return 2
         # Data-authoring and host protocol responses retain their complete schema.
-        viewable = (args.fn in {cmd_next, cmd_status, cmd_done, cmd_gate, cmd_sdd_sync, cmd_sdd_workflow, cmd_sdd_route}
+        viewable = (args.fn in {cmd_list, cmd_start, cmd_bootstrap, cmd_next, cmd_status, cmd_done, cmd_gate, cmd_checkpoint, cmd_handoff, cmd_sdd_sync, cmd_sdd_workflow, cmd_sdd_route}
                     or getattr(args, 'conformance_action', None) in {'show', 'check'}
                     or getattr(args, 'lifecycle_command', None) in {'bind', 'execute', 'executions'}
                     or (args.fn == cmd_sdd_review and args.review_action == 'status' and not args.history))
+        viewable = viewable and not (args.fn == cmd_sdd_route and args.route_action in {"prepare", "rule"})
+        agent_output = agent_output or (args.fn == cmd_list and not args.full_json)
         if compact or (agent_output and viewable):
             from scripts.cli_output import emit_summary, emit_agent
             output = StringIO()

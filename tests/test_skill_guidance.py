@@ -33,6 +33,14 @@ class ResourceContracts(unittest.TestCase):
                 self.assertIn(section, text, path.name)
         self.assertIn("```mermaid", skill)
 
+    def test_bound_implementation_child_bootstrap_exception_requires_host_evidence(self):
+        for name in ('templates/AGENTS.md', 'templates/CLAUDE.md'):
+            with self.subTest(name=name):
+                text = (ROOT / name).read_text()
+                self.assertIn('CAO_IMPLEMENTATION_BOUND', text)
+                self.assertIn('not a child label or agent-written claim', text)
+                self.assertIn('do not rerun coordinator bootstrap', text)
+
     def test_missing_resource_is_reported_without_fallback_to_other_installation(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -44,6 +52,10 @@ class ResourceContracts(unittest.TestCase):
 
 
 class RuntimeNavigation(RepairCase):
+    def setUp(self):
+        super().setUp()
+        self.local_root = self.repo / '.agents/skills/coding-agent-orchestrator'
+
     def test_contracts_follow_current_operation_and_provider(self):
         work = self.read_work(self.start())
         cases = [
@@ -61,15 +73,15 @@ class RuntimeNavigation(RepairCase):
         for reason, expected in cases:
             with self.subTest(reason=reason):
                 nav = cao.agent_guidance(self.repo, work, next_action={"stage": "execution", "reason": reason})
-                contracts = [path for path in nav["read_before_action"] if path in {str(ROOT / p) for p in CONTRACT_FILES.values()}]
-                self.assertEqual(contracts, [str(ROOT / CONTRACT_FILES[key]) for key in expected])
+                contracts = [path for path in nav["read_before_action"] if path in {str(self.local_root / p) for p in CONTRACT_FILES.values()}]
+                self.assertEqual(contracts, [str(self.local_root / CONTRACT_FILES[key]) for key in expected])
                 self.assertTrue(nav["ready"], nav)
         work["sdd"]["route_decision"] = {"provider": "bmad", "build_route": "dispatch"}
         for reason in ("NATIVE_REVIEW_REQUIRED", "NATIVE_REVIEW_CLASSIFY_REQUIRED", "NATIVE_REVIEW_LOOPBACK_REQUIRED", "NATIVE_REVIEW_TRIAGE_STALE"):
             nav = cao.agent_guidance(self.repo, work, next_action={"stage": "completion", "reason": reason})
-            self.assertIn(str(ROOT / CONTRACT_FILES["bmad_dispatch_review"]), nav["read_before_action"])
-            self.assertNotIn(str(ROOT / CONTRACT_FILES["bmad_oneshot_review"]), nav["read_before_action"])
-            self.assertNotIn(str(ROOT / CONTRACT_FILES["native_route"]), nav["read_before_action"])
+            self.assertIn(str(self.local_root / CONTRACT_FILES["bmad_dispatch_review"]), nav["read_before_action"])
+            self.assertNotIn(str(self.local_root / CONTRACT_FILES["bmad_oneshot_review"]), nav["read_before_action"])
+            self.assertNotIn(str(self.local_root / CONTRACT_FILES["native_route"]), nav["read_before_action"])
         for provider in ("openspec", "speckit"):
             work["sdd"]["provider"] = provider
             nav = cao.agent_guidance(self.repo, work, next_action={"stage": "completion", "reason": "NATIVE_REVIEW_REQUIRED"})
@@ -79,9 +91,9 @@ class RuntimeNavigation(RepairCase):
         work = self.read_work(self.start())
         current = {"stage": "completion", "reason": "SDD acceptance is not configured"}
         nav = cao.agent_guidance(self.repo, work, next_action=current)
-        self.assertIn(str(ROOT / CONTRACT_FILES["acceptance"]), nav["read_before_action"])
-        self.assertNotIn(str(ROOT / CONTRACT_FILES["acceptance_command"]), nav["read_before_action"])
-        self.assertNotIn(str(ROOT / CONTRACT_FILES["acceptance_skill"]), nav["read_before_action"])
+        self.assertIn(str(self.local_root / CONTRACT_FILES["acceptance"]), nav["read_before_action"])
+        self.assertNotIn(str(self.local_root / CONTRACT_FILES["acceptance_command"]), nav["read_before_action"])
+        self.assertNotIn(str(self.local_root / CONTRACT_FILES["acceptance_skill"]), nav["read_before_action"])
         for provider in PROVIDER_FILES:
             work["sdd"]["provider"] = provider
             for mode, other in (("command", "skill"), ("skill", "command")):
@@ -90,8 +102,8 @@ class RuntimeNavigation(RepairCase):
                 with patch("scripts.cao_guidance.workflow_skill_identity", return_value=skill["name"]), \
                      patch("scripts.cao_guidance.provider_native_skills", return_value=[skill]):
                     nav = cao.agent_guidance(self.repo, work, next_action=current)
-                self.assertIn(str(ROOT / CONTRACT_FILES["acceptance_" + mode]), nav["read_before_action"])
-                self.assertNotIn(str(ROOT / CONTRACT_FILES["acceptance_" + other]), nav["read_before_action"])
+                self.assertIn(str(self.local_root / CONTRACT_FILES["acceptance_" + mode]), nav["read_before_action"])
+                self.assertNotIn(str(self.local_root / CONTRACT_FILES["acceptance_" + other]), nav["read_before_action"])
                 self.assertEqual(str(self.repo / skill["rel_path"]) in nav["read_before_action"], mode == "skill")
 
     def test_setup_priority_does_not_load_pending_native_contracts(self):
@@ -99,7 +111,7 @@ class RuntimeNavigation(RepairCase):
         for mode, stage in (("host_restart_required", "startup"), ("verification_setup", "verification_setup")):
             nav = cao.agent_guidance(self.repo, work, mode, next_action={"stage": "execution", "reason": "NATIVE_ROUTE_REQUIRED"})
             self.assertEqual(nav["stage"], stage)
-            self.assertEqual(nav["read_before_action"], [str(ROOT / STAGE_FILES[stage])])
+            self.assertEqual(nav["read_before_action"], [str(self.local_root / STAGE_FILES[stage])])
 
     def test_native_contract_uses_references_and_does_not_fall_back_to_developer_docs(self):
         wid = self.start()
@@ -107,12 +119,13 @@ class RuntimeNavigation(RepairCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "SKILL.md").write_text("Installed Skill")
+            (root / "cao").write_text("#!/bin/sh\n")
             for name in (STAGE_FILES["execution"], PROVIDER_FILES["bmad"], "docs/native-route-contract.md"):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("Fixture resource")
             current = {"stage": "execution", "reason": "NATIVE_ROUTE_REQUIRED"}
-            with patch("scripts.cao_guidance.package_root_dir", return_value=root):
+            with patch("scripts.project_installation.runtime_root", return_value=root):
                 out = cao.agent_guidance(self.repo, work, next_action=current)
                 self.assertFalse(out["ready"])
                 self.assertEqual(out["missing_resources"], [CONTRACT_FILES["native_route"]])

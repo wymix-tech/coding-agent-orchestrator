@@ -18,6 +18,7 @@ class SwitchHostChain(unittest.TestCase):
         self.f.setUp()
         self.addCleanup(self.f.doCleanups)
         self.repo = self.f.repo
+        self.launcher = self.repo / '.agents/skills/coding-agent-orchestrator/cao'
         self.first = self.f.start()
         self.target = self.f.queue()
         self.hook('session_start')
@@ -32,7 +33,7 @@ class SwitchHostChain(unittest.TestCase):
         self.hook('pre_tool', toolName='write', toolCallId='old', input={'path': '.orchestrator/requirements/note.md'})
         self.hook('post_tool', toolName='write', toolCallId='old', isError=True)
         for index, target in enumerate((self.target, self.first)):
-            command = f"cd '{self.repo}' && '{ROOT / 'cao'}' switch --to {target}"
+            command = f"cd '{self.repo}' && '{self.launcher}' switch --to {target}"
             out = self.hook('pre_tool', toolName='bash', toolCallId=f'switch-{index}', input={'command': command})
             self.assertEqual('allow', out['decision'])
             rc, result = self.f.run_cli('switch', '--to', target)
@@ -50,7 +51,7 @@ class SwitchHostChain(unittest.TestCase):
             with self.subTest(tool=tool):
                 target = self.target if index % 2 == 0 else self.first
                 option = f'--to={target}' if index % 2 == 0 else f'--to {target}'
-                command = f'{ROOT / "cao"} status && {ROOT / "cao"} switch {option}'
+                command = f'{self.launcher} status && {self.launcher} switch {option}'
                 field = 'cmd' if index % 2 == 0 else 'command'
                 payload = command if index % 3 == 0 else {field: command}
                 self.assertEqual('allow', self.hook('pre_tool', toolName=tool,
@@ -70,7 +71,7 @@ class SwitchHostChain(unittest.TestCase):
                 target = self.target if index % 2 == 0 else self.first
                 args = ['switch', '--to', target]
                 args = [flag, *args] if prefix else [*args, flag]
-                command = f'{ROOT / "cao"} ' + ' '.join(args)
+                command = f'{self.launcher} ' + ' '.join(args)
                 self.assertEqual('allow', self.hook('pre_tool', toolName='bash',
                     toolCallId=f'flag-{index}', input={'command': command})['decision'])
                 self.assertFalse(effects(self.repo, self.first, True))
@@ -81,7 +82,7 @@ class SwitchHostChain(unittest.TestCase):
 
     def test_control_context_uses_switch_grammar_and_rejects_other_repositories(self):
         from scripts.control_context import switch_targets, identity
-        launcher = ROOT / 'cao'
+        launcher = self.launcher
         for suffix in ('switch --to=x --check', 'switch --to=x --help',
                        'switch recover --operation x', 'status --reason switch --to x',
                        'switch --to=x --repo /tmp/other-project', 'switch --to=x; touch product.py'):
@@ -99,7 +100,7 @@ class SwitchHostChain(unittest.TestCase):
 
     def test_stale_session_can_use_flagged_switch_to_reattach(self):
         self.assertEqual(0, self.f.run_cli('switch', '--to', self.target)[0])
-        command = f'{ROOT / "cao"} --full-json switch --to={self.first}'
+        command = f'{self.launcher} --full-json switch --to={self.first}'
         self.assertEqual('allow', self.hook('pre_tool', toolName='exec_command',
             toolCallId='reattach', input=command)['decision'])
         rc, result = self.f.run_cli('--full-json', 'switch', f'--to={self.first}')
@@ -126,16 +127,16 @@ class SwitchHostChain(unittest.TestCase):
         self.assertEqual(0, self.f.run_cli('switch', '--to', self.target)[0])
 
     def test_trusted_launchers_only_and_mixed_shell_effects_remain_observed(self):
-        for command in [f"'{ROOT / 'cao'}' switch --to x", f'sh "{ROOT / "cao"}" delegation show']:
+        for command in [f"'{self.launcher}' switch --to x", f'sh "{self.launcher}" delegation show']:
             self.assertFalse(_meaningful({'toolName': 'bash', 'input': {'command': command}}, self.repo))
-        for command in ['/tmp/cao switch --to x', f'{ROOT / "cao"} status; touch product.py']:
+        for command in ['/tmp/cao switch --to x', f'{self.launcher} status; touch product.py']:
             self.assertTrue(_meaningful({'toolName': 'bash', 'input': {'command': command}}, self.repo))
         for suffix in ['delegation show', 'delegation --help']:
-            self.assertEqual('allow', self.hook('pre_tool', toolName='bash', input={'command': f'{ROOT / "cao"} {suffix}'})['decision'])
+            self.assertEqual('allow', self.hook('pre_tool', toolName='bash', input={'command': f'{self.launcher} {suffix}'})['decision'])
 
     def test_invocation_identity_survives_observation_off_and_ambiguous_calls_require_selection(self):
         from scripts.control_context import identity
-        raw = {'toolName': 'bash', 'toolCallId': 'control-one', 'input': {'command': f'{ROOT / "cao"} switch --to {self.target}'}}
+        raw = {'toolName': 'bash', 'toolCallId': 'control-one', 'input': {'command': f'{self.launcher} switch --to {self.target}'}}
         with patch('scripts.runtime_host.settings', return_value={'host_observation': 'off'}):
             observe(self.repo, load_work(self.repo, self.first), raw, 'pi', 'current-pi', 'pre_tool', {'decision': 'allow'})
         self.assertEqual(('pi', 'current-pi'), identity(self.repo, self.target))
@@ -184,7 +185,7 @@ class SwitchHostChain(unittest.TestCase):
         from scripts.cao_host_events import host_event
         for operation in ('show', '--help', 'register --manifest adapter.json'):
             payload = {'event': 'pre_tool', 'session_id': 'current-pi', 'toolName': 'bash',
-                       'toolCallId': operation, 'input': {'command': f'{ROOT / "cao"} delegation {operation}'}}
+                       'toolCallId': operation, 'input': {'command': f'{self.launcher} delegation {operation}'}}
             out = io.StringIO()
             with patch('sys.stdin', io.StringIO(json.dumps(payload))), redirect_stdout(out), patch(
                     'scripts.native_obligations.dispatch_patch_state', return_value={'ready': False, 'reason': 'NATIVE_REVIEW_CLASSIFY_REQUIRED'}):
@@ -199,7 +200,7 @@ class SwitchHostChain(unittest.TestCase):
                'prompt_field': 'task', 'agent_field': 'agent',
                'blocking_path': 'async', 'blocking_value': False}
         contract = json.dumps(row)
-        command = f'{ROOT / "cao"} delegation register --manifest-json {shlex.quote(contract)}'
+        command = f'{self.launcher} delegation register --manifest-json {shlex.quote(contract)}'
         with patch('scripts.cao_host_events.dispatch_patch_state', return_value={
                 'ready': False, 'reason': 'NATIVE_REVIEW_CLASSIFY_REQUIRED'}):
             self.assertEqual('allow', self.hook('pre_tool', toolName='bash',

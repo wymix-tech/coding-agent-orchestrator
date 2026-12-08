@@ -38,6 +38,8 @@ def observe_start(repo: Path, host: str, session_id: str, *, primary: bool, sour
         pending = records(repo)
         remaining = [item for item in pending if item["host"] not in {None, host}]
         if remaining != pending:
+            from scripts.startup_request import observe_recovery
+            observe_recovery(repo, host, session_id, source)
             atomic_json(repo / STATE, remaining)
 
 

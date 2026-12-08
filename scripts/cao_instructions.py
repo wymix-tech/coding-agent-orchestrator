@@ -60,25 +60,13 @@ def cao_invocation(root: Path | None = None) -> dict[str, str]:
     invented paths like `.agents/skills/.../scripts/cao.py`, so the resolved
     invocation is rendered into the project instruction files instead.
     """
-    if command_exists("cao"):
-        return {"command": "cao", "source": "console-script"}
     root = root or package_root_dir()
-    if root:
-        launcher = root / "cao"
-        if launcher.is_file():
-            # Wheel installs can drop the executable bit, so fall back to `sh`.
-            usable = os.access(launcher, os.X_OK)
-            return {
-                "command": str(launcher) if usable else f"sh {launcher}",
-                "source": "skill-launcher",
-                "path": str(launcher),
-                "executable_bit": usable,
-            }
-        # Last resort only: the launcher is missing from this installation.
-        script = root / "scripts" / "cao.py"
-        if script.is_file():
-            return {"command": f"python3 {script}", "source": "checkout-script", "path": str(script)}
-    return {"command": "cao", "source": "unresolved"}
+    if root is None or not (root / 'cao').is_file():
+        raise ValueError('PROJECT_CAO_INSTALL_REQUIRED: install the project runtime copy')
+    launcher = root / 'cao'
+    usable = os.access(launcher, os.X_OK)
+    return {'command': shlex.quote(str(launcher)) if usable else 'sh ' + shlex.quote(str(launcher)),
+            'source': 'project-skill-launcher', 'path': str(launcher), 'executable_bit': usable}
 
 
 def install_project_instruction_templates(repo: Path, host: str | None = None) -> dict[str, Any]:
@@ -137,7 +125,7 @@ def render_project_instruction(source: Path, host: str | None) -> str:
     content = source.read_text(encoding="utf-8")
     if host:
         content = content.replace("--host <host>", f"--host {host}")
-    return content.replace("{{CAO_COMMAND}}", cao_invocation()["command"])
+    return content.replace("{{CAO_COMMAND}}", "sh .agents/skills/coding-agent-orchestrator/cao")
 
 
 @locked_command
@@ -199,11 +187,18 @@ def package_root_dir() -> Path | None:
 
 
 def render_host_fragment(fragment: dict[str, Any], root: Path) -> dict[str, Any]:
-    """Resolve install-location placeholders inside a host fragment."""
-    text = json.dumps(fragment)
-    for token in HOST_FRAGMENT_PLACEHOLDERS:
-        text = text.replace(token, str(root))
-    return json.loads(text)
+    """Resolve the project at hook invocation, including after a project move."""
+    rendered = json.loads(json.dumps(fragment))
+    project = '${CAO_REPO:-${CLAUDE_PROJECT_DIR:-$PWD}}'
+    for entries in rendered.get('hooks', {}).values():
+        for entry in entries:
+            for hook in entry.get('hooks', []):
+                command = hook.get('command', '')
+                if any(token in command for token in HOST_FRAGMENT_PLACEHOLDERS):
+                    host = command.rsplit('--host ', 1)[-1]
+                    hook['command'] = (f'CAO_REPO="{project}" sh '
+                        f'"{project}/.agents/skills/coding-agent-orchestrator/hooks/host-event.sh" --host {host}')
+    return rendered
 
 
 def merge_hook_config(existing: dict[str, Any], incoming: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -247,7 +242,8 @@ def host_adapter_status(repo: Path, host: str, root: Path | None = None) -> dict
     info = {"host": host, "session_end_supported": host != "codex"}
     if host == "codex":
         info["limitations"] = ["No verified native SessionEnd hook; Stop records turn end only. Use `cao handoff --end-session` on actual exit."]
-    root = root or package_root_dir()
+    from scripts.project_installation import runtime_root
+    root = root or runtime_root(repo)
     if meta.get("install") == "pi-cli":
         target = repo / meta["target"]
         try:
@@ -258,28 +254,9 @@ def host_adapter_status(repo: Path, host: str, root: Path | None = None) -> dict
         packages = [str(p) for p in entries]
         sources = [p if isinstance(p, str) else str(p.get("source", ""))
                    for p in entries if isinstance(p, (str, dict))]
-        installed = any("coding-agent-orchestrator" in source for source in sources)
-        # A local Pi package records its checkout path, whose folder need not
-        # share the package name (for example a checkout named `cao`).
-        if root and not installed:
-            for source in sources:
-                try:
-                    candidate = Path(source).expanduser()
-                    if not candidate.is_absolute():
-                        # Pi resolves local package entries relative to .pi/.
-                        candidate = target.parent / candidate
-                    installed = candidate.resolve() == root.resolve()
-                except (OSError, ValueError, RuntimeError):
-                    continue
-                if installed:
-                    break
-        subagents = settings.get('subagents') or {}
-        child_extensions = subagents.get('defaultSubagentOnlyExtensions', []) if isinstance(subagents, dict) else []
-        child_hook = str(root / 'hosts/pi/coding-orchestrator.ts') if root else ''
-        child_ready = isinstance(child_extensions, list) and child_hook in child_extensions
-        return {**info, "installed": installed, "target": meta["target"], "packages": packages,
-                'child_hooks_installed': child_ready,
-                'child_hooks_next': None if child_ready else 'Run cao host install --host pi before restarting; foreground children need the CAO adapter explicitly.'}
+        installed = any(isinstance(source, str) and (target.parent / source).resolve() == root.resolve() for source in sources)
+        return {**info, 'installed': installed, 'target': meta['target'], 'packages': packages,
+                'child_hooks_required': False}
     if root is None:
         return {**info, "installed": False, "target": meta["target"], "reason": "adapter files unavailable"}
     fragment_path = root / meta["fragment"]
@@ -305,60 +282,32 @@ def install_host_adapter(repo: Path, host: str) -> dict[str, Any]:
     meta = HOST_ADAPTER_META.get(host)
     if not meta:
         return {"host": host, "status": "error", "reason": f"unsupported host: {host}"}
-    root = package_root_dir()
-    if root is None:
-        return {"host": host, "status": "error", "reason": "CAO host adapter files are unavailable in this installation"}
-
+    from scripts.project_installation import runtime_root
+    root = runtime_root(repo)
     if meta.get("install") == "pi-cli":
-        if not command_exists("pi"):
-            return {
-                "host": host,
-                "status": "skipped",
-                "reason": "`pi` CLI not found on PATH",
-                "next": "pi install --local <path-to-coding-agent-orchestrator> --approve",
-            }
-        result = subprocess.run(
-            # `host install` explicitly requests this local adapter registration.
-            # Pi 1.1 needs command-scoped approval to write local package config;
-            # this does not persist global project trust.
-            ["pi", "install", "--local", str(root), "--approve"],
-            cwd=repo, text=True, capture_output=True, timeout=120,
-        )
-        if result.returncode == 0:
-            target = repo / meta['target']
-            try:
-                settings = load_json(target, {})
-                if not isinstance(settings, dict):
-                    raise ValueError('Pi settings must be an object')
-                subagents = settings.setdefault('subagents', {})
-                if not isinstance(subagents, dict):
-                    raise ValueError('Pi subagents settings must be an object')
-                if 'defaultSubagentOnlyExtensions' not in subagents:
-                    # A new project-level key shadows the user's global default.
-                    # Carry the effective inherited list forward before appending CAO.
-                    agent_dir = Path(os.environ.get('PI_CODING_AGENT_DIR') or Path.home() / '.pi/agent').expanduser()
-                    user_settings = load_json(agent_dir / 'settings.json', {})
-                    inherited = user_settings.get('subagents', {}) if isinstance(user_settings, dict) else {}
-                    inherited = inherited.get('defaultSubagentOnlyExtensions', []) if isinstance(inherited, dict) else []
-                    subagents['defaultSubagentOnlyExtensions'] = inherited
-                extensions = subagents.setdefault('defaultSubagentOnlyExtensions', [])
-                if not isinstance(extensions, list) or any(not isinstance(p, str) for p in extensions):
-                    raise ValueError('Pi child extension defaults must be a list of paths')
-                adapter = str(root / 'hosts/pi/coding-orchestrator.ts')
-                if adapter not in extensions:
-                    extensions.append(adapter)
-                    save_json(target, settings)
-            except (OSError, ValueError, TypeError) as exc:
-                return {'host': host, 'status': 'error', 'target': meta['target'],
-                        'reason': 'Cannot configure CAO child hooks: ' + str(exc)}
-        return {
-            "host": host,
-            "status": "installed" if result.returncode == 0 else "error",
-            "target": meta["target"],
-            "command": f"pi install --local {shlex.quote(str(root))} --approve",
-            "exit_code": result.returncode,
-            "stderr": result.stderr.strip()[-500:] or None,
-        }
+        target = repo / meta['target']
+        settings = load_json(target, {})
+        if not isinstance(settings, dict):
+            raise ValueError('Pi settings must be an object')
+        packages = settings.get('packages', [])
+        if not isinstance(packages, list):
+            raise ValueError('Pi packages must be an array')
+        def owned(entry):
+            source = entry if isinstance(entry, str) else entry.get('source', '') if isinstance(entry, dict) else ''
+            return cao_package_source(source, target.parent)
+        settings['packages'] = [p for p in packages if not owned(p)] + ['../.agents/skills/coding-agent-orchestrator']
+        subagents = settings.get('subagents')
+        if isinstance(subagents, dict) and isinstance(subagents.get('defaultSubagentOnlyExtensions'), list):
+            subagents['defaultSubagentOnlyExtensions'] = [p for p in subagents['defaultSubagentOnlyExtensions']
+                if not cao_child_extension(p, target.parent)]
+        if target.exists():
+            from scripts.state_store import atomic_json
+            import uuid
+            backup = repo / '.orchestrator/backups/host-install' / (uuid.uuid4().hex + '.json')
+            atomic_json(backup, load_json(target, {}))
+        save_json(target, settings)
+        return {'host': host, 'status': 'installed', 'target': str(target),
+                'package': '../.agents/skills/coding-agent-orchestrator', 'next': 'Reload Pi once after this update.'}
 
     fragment_path = root / meta["fragment"]
     target = repo / meta["target"]
@@ -374,6 +323,13 @@ def install_host_adapter(repo: Path, host: str) -> dict[str, Any]:
     if not isinstance(existing, dict):
         return {"host": host, "status": "error", "target": str(target), "reason": "existing host settings is not an object"}
 
+    current_commands = {hook.get('command') for entries in fragment.get('hooks', {}).values()
+                        for entry in entries for hook in entry.get('hooks', [])}
+    for entries in existing.get('hooks', {}).values():
+        for entry in entries:
+            if isinstance(entry, dict):
+                entry['hooks'] = [hook for hook in entry.get('hooks', [])
+                    if hook.get('command') in current_commands or not cao_hook_command(str(hook.get('command', '')), repo)]
     merged, changed = merge_hook_config(existing, fragment)
     if not changed:
         return {"host": host, "status": "already_present", "target": str(target)}
@@ -393,3 +349,42 @@ def install_host_adapters(repo: Path, hosts: list[str]) -> dict[str, Any]:
         "already_present": [r["host"] for r in results if r["status"] == "already_present"],
         "failed": [r["host"] for r in results if r["status"] in {"error", "skipped"}],
     }
+
+
+def cao_package_source(source, base):
+    """Identify this package without matching unrelated names containing CAO."""
+    if not isinstance(source, str) or not source:
+        return False
+    if source == 'coding-agent-orchestrator' or source == 'npm:coding-agent-orchestrator' or source.startswith('npm:coding-agent-orchestrator@'):
+        return True
+    candidate = Path(source).expanduser()
+    if not candidate.is_absolute():
+        candidate = base / candidate
+    try:
+        package = load_json(candidate / 'package.json', {})
+        if package.get('name') == 'coding-agent-orchestrator':
+            return True
+    except (OSError, ValueError, TypeError):
+        pass
+    # Known historical location can be missing after relocation.
+    return candidate.name == 'coding-agent-orchestrator'
+
+
+def cao_child_extension(source, base):
+    if not isinstance(source, str):
+        return False
+    path = Path(source)
+    return (path.parts[-3:] == ('hosts', 'pi', 'coding-orchestrator.ts')
+            and cao_package_source(str(path.parent.parent.parent), base))
+
+
+def cao_hook_command(command, base):
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    for token in tokens:
+        path = Path(token)
+        if path.parts[-2:] == ('hooks', 'host-event.sh') and cao_package_source(str(path.parent.parent), base):
+            return True
+    return False

@@ -212,6 +212,269 @@
         }
       },
       "additionalProperties": false
+    },
+    "user_turn_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "latest_user_source": {
+      "type": "string"
+    },
+    "turn_start_route_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "compacted_turn_id": {
+      "type": "string"
+    },
+    "continued_turn_id": {
+      "type": "string"
+    },
+    "pending_question": {
+      "type": "boolean"
+    },
+    "execution_intent": {
+      "type": "object",
+      "required": [
+        "intent",
+        "source_id",
+        "turn_id",
+        "work_id",
+        "declared_by",
+        "authority"
+      ],
+      "properties": {
+        "intent": {
+          "enum": [
+            "execute",
+            "plan",
+            "query",
+            "pause"
+          ]
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "work_id": {
+          "type": "string"
+        },
+        "declared_by": {
+          "const": "agent"
+        },
+        "authority": {
+          "const": "continuation-only"
+        }
+      },
+      "additionalProperties": false
+    },
+    "pending_question_call_id": {
+      "type": "string"
+    },
+    "unfinished_calls": {
+      "type": "array",
+      "maxItems": 20,
+      "description": "Unfinished response metadata only; never a tool-start or execution receipt.",
+      "items": {
+        "type": "object",
+        "required": [
+          "tool",
+          "call_id",
+          "effect",
+          "targets",
+          "targets_omitted"
+        ],
+        "properties": {
+          "tool": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "call_id": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "effect": {
+            "enum": [
+              "read",
+              "write",
+              "unknown"
+            ]
+          },
+          "targets": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string"
+            }
+          },
+          "targets_omitted": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "last_run_outcome": {
+      "enum": [
+        "completed",
+        "aborted",
+        "error"
+      ],
+      "description": "Observed host run outcome, not a completion or cancellation-source declaration."
+    },
+    "implementation_launch": {
+      "description": "Observed current coordinator dispatch; not execution or completion proof.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/implementation_identity"
+        },
+        {
+          "type": "object",
+          "required": [
+            "call_id",
+            "task_sha256",
+            "existing_session_ids",
+            "observed_at",
+            "finished"
+          ],
+          "properties": {
+            "call_id": {
+              "type": "string"
+            },
+            "task_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "existing_session_ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "observed_at": {
+              "type": "integer"
+            },
+            "finished": {
+              "type": "boolean"
+            },
+            "is_error": {
+              "type": "boolean"
+            },
+            "child_session_id": {
+              "type": "string"
+            },
+            "inspection": {
+              "type": "object",
+              "required": [
+                "source",
+                "resolution",
+                "evidence",
+                "reason",
+                "occurred_at"
+              ],
+              "properties": {
+                "source": {
+                  "const": "agent_declaration"
+                },
+                "resolution": {
+                  "enum": [
+                    "observed-complete",
+                    "observed-stopped"
+                  ]
+                },
+                "evidence": {
+                  "type": "object",
+                  "required": [
+                    "path",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "sha256": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "occurred_at": {
+                  "type": "integer"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "implementation_binding": {
+      "description": "Actual child task matched to a current observed parent dispatch.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/implementation_identity"
+        },
+        {
+          "type": "object",
+          "required": [
+            "parent_session_id",
+            "launch_call_id"
+          ],
+          "properties": {
+            "parent_session_id": {
+              "type": "string"
+            },
+            "launch_call_id": {
+              "type": "string"
+            }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "parent_tool_call_id": {
+      "type": "string",
+      "description": "Optional actual Host-provided parent call identity; never inferred from task text or sibling sessions."
+    }
+  },
+  "$defs": {
+    "implementation_identity": {
+      "type": "object",
+      "required": [
+        "work_id",
+        "route_id",
+        "requirement_sha256",
+        "intent_sha256",
+        "contract"
+      ],
+      "properties": {
+        "work_id": {
+          "type": "string"
+        },
+        "route_id": {
+          "type": "string"
+        },
+        "requirement_sha256": {
+          "type": "string"
+        },
+        "intent_sha256": {
+          "type": "string"
+        },
+        "contract": {
+          "type": "object"
+        }
+      }
     }
   },
   "additionalProperties": false

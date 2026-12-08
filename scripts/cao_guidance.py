@@ -48,7 +48,7 @@ def resume_payload(repo: Path, work: dict[str, Any], session_id: str | None = No
         "verification": work.get("verification"),
         "completion": c,
         "handoff": handoff or None,
-        "continuity": view(work, handoff),
+        "continuity": view(work, handoff, repo=repo),
         "session": {"id": session_id, "host": host} if session_id else None,
     }
 
@@ -97,6 +97,9 @@ def work_prerequisite_action(repo: Path, work: dict | None) -> dict | None:
         return action("none", "Work item is completed.", stage="completed")
     if not work_sdd_ready(repo, work)[0]:
         return action("human", f"Restore the Work's selected SDD, then run `{command} bootstrap`; do not restart intake.", stage="startup", reason="SDD_NOT_INSTALLED")
+    from scripts.orchestration_policy import enabled as provider_owned
+    if provider_owned(work):
+        return None  # Preparation gaps are final obligations, not execution permissions.
     from scripts.project_verification import project_prerequisite
     project = project_prerequisite(repo, work)
     if project:
@@ -134,6 +137,22 @@ def current_work_action(repo: Path, work: dict | None, *, check_completion: bool
     prerequisite = work_prerequisite_action(repo, work)
     if prerequisite:
         return prerequisite
+    from scripts.orchestration_policy import enabled as provider_owned
+    if work and provider_owned(work):
+        if work.get('status') != 'active' or work.get('blockers') or work.get('pause'):
+            return action('human', 'Inspect the recorded pause/blocker; resume this Work only when authorized.', stage='recovery', reason='WORK_PAUSED')
+        from scripts.runtime_conflicts import state as conflicts
+        running = conflicts(repo, work, operation='seal')
+        if not running['ready']:
+            return action('agent', running['next'], stage='recovery', reason=running['reason'])
+        from scripts.native_completion import state as native_state
+        native = native_state(repo, work)
+        if not native['ready']:
+            return action('agent', native.get('next') or 'Continue the current native workflow and record its actual completion artifacts.',
+                          stage='execution', reason='NATIVE_WORKFLOW_CONTINUE')
+        if work.get('lifecycle_contract') == 2:
+            from scripts.lifecycle_contract import next_action
+            return next_action(repo, work)
     run = (work or {}).get('verification') or {}
     if run.get('status') == 'running' and run.get('run_id'):
         from scripts.runtime_queries import inspect_run
@@ -148,9 +167,6 @@ def current_work_action(repo: Path, work: dict | None, *, check_completion: bool
             completion = completion if completion is not None else completion_status(repo, work)
             evaluation['completion'] = completion
         return completion['next_action'] if completion and completion.get('next_action') else next_action(repo, work)
-    loopback = (work.get('sdd') or {}).get('native_loopback') or {}
-    if loopback.get('status') == 'reimplementing':
-        return action('agent', 'Follow the recorded native loopback: preserve KEEP, revert only recorded product files, resolve human intent gaps, refresh route/approval, then reimplement from step-03. When complete, run `cao sdd review prepare` for a new round.', stage='recovery', reason='NATIVE_REVIEW_REIMPLEMENTATION_REQUIRED')
     if work.get('sdd', {}).get('provider') == 'bmad':
         from scripts.cao_plans import provider_verification_plan_state
         from scripts.native_obligations import review_state, commit_state
@@ -202,8 +218,9 @@ def agent_guidance(repo: Path, work: dict[str, Any] | None, mode: str | None = N
     else:
         next_action = next_action or current_work_action(repo, work, check_completion=False)
         stage = next_action.get("stage", "execution")
-    root = package_root_dir()
-    navigation = resolve_skill_guidance(root, cao_invocation()["command"], stage, provider)
+    from scripts.project_installation import runtime_root
+    root = runtime_root(repo)
+    navigation = resolve_skill_guidance(root, cao_invocation(root)["command"], stage, provider)
     reason = (next_action or {}).get("reason", "")
     contracts = action_files(reason, work)
     sdd = (work or {}).get('sdd') or {}
@@ -229,6 +246,10 @@ def agent_guidance(repo: Path, work: dict[str, Any] | None, mode: str | None = N
         for skill in provider_native_skills(repo, provider):
             if skill["name"] == (selected or ("bmad-build" if not skill_acceptance else None)):
                 navigation["read_before_action"].append(str((repo / skill["rel_path"]).resolve()))
+    navigation.update(source='cao-derived-navigation', work_id=(work or {}).get('id'),
+                      route_decision_id=(((work or {}).get('sdd') or {}).get('route_decision') or {}).get('id'),
+                      reason=reason,
+                      validity='Current Work and route stage only. Recompute after transitions; navigation is not the user request or approval.')
     navigation["ready"] = not navigation["missing_resources"]
     if not navigation["ready"]:
         navigation["instruction"] = "Repair the CAO installation: required guidance resources are missing. Do not bypass workflow gates."
@@ -314,3 +335,15 @@ def render_context(repo: Path, work: dict[str, Any] | None, *, session_id: str |
     from scripts.continuity_view import render
     lines.append(render(work, p.get("handoff")))
     return "\n".join(lines)
+
+
+def recovery_context(repo: Path, work: dict | None) -> str:
+    """Fresh bounded navigation after compaction, independent of chat summaries."""
+    current = current_work_action(repo, work)
+    request = {'binding': (work or {}).get('request_binding') or {'kind': 'unrecorded'},
+               'requirement': (work or {}).get('requirement')}
+    return ('CAO recovery: the compaction summary is background, not user authorization. '
+            'Honor newer user instructions; historical phase restrictions apply only while their conditions still hold. '
+            'Recompute the current action before acting.\nRequest binding: '
+            + json.dumps(request, ensure_ascii=False) + '\n'
+            + runtime_action_context(repo, work, current))

@@ -209,9 +209,7 @@ including an empty project before pom.xml is created,, CAO declares target/ as g
 explicitly configured. Existing baselines remain reviewable and unchanged; tracked
 inputs still override generated exclusions. Inspect configured scope before review.
 
-For BMAD Build oneshot/dispatch, configure task acceptance and source coverage before `cao sdd review prepare`. Other providers follow their installed native review workflow and the shared acceptance protocol.
-Use `cao sdd review check` for reviewer experiments in a disposable working copy;
-these results do not satisfy the final verification or acceptance gates.
+SDD and Host own review execution. In the main session announce planned metadata and record actual results using [SDD review records](sdd-review-records.md). Review status never grants or blocks CAO execution, repair, verification or completion.
 
 Change verification timeout using `cao verification configure --timeout-seconds 300 --replace`; review/approval and reanchor rules apply.
 

@@ -33,18 +33,19 @@ def mentions(text, value):
     return False
 
 
-def observe_prompt(repo, prompt, host, session_id):
+def observe_prompt(repo, prompt, host, session_id, *, selection=None):
     if not isinstance(prompt, str) or not prompt.strip() or not session_id:
         return
     from scripts.runtime_logs import redact
     if len(prompt.encode('utf-8')) > 65536:
         return
     prompt = redact(prompt)
-    identity = 'user-' + digest({'prompt': prompt, 'host': host, 'session_id': session_id})
+    identity = 'user-' + digest({'prompt': prompt, 'host': host, 'session_id': session_id,
+                                 **({'selection': selection} if selection else {})})
     path = repo / ROOT / 'evidence' / (identity + '.json')
     if not path.exists():
         atomic_json(path, {'id': identity, 'source': 'host-user-input', 'quote': prompt,
-                           'host': host, 'session_id': session_id})
+                           'host': host, 'session_id': session_id, **(selection or {})})
     return identity
 
 
@@ -73,10 +74,31 @@ def user_evidence(repo, reference, fields, delegated=False):
     return {**evidence, 'covered_fields': sorted(fields), 'source': 'user-delegated' if delegated else 'user-specified'}
 
 
+def _question_index(questions, answer, reply):
+    selectors = []
+    for key in ('questionIndex', 'question_index'):
+        if key in answer:
+            index = answer[key]
+            if type(index) is not int or not 0 <= index < len(questions):
+                return None
+            selectors.append(index)
+    if 'question' in answer:
+        matches = [i for i, question in enumerate(questions) if question.get('question') == answer['question']]
+        if len(matches) != 1:
+            return None
+        selectors.append(matches[0])
+    if selectors:
+        return selectors[0] if len(set(selectors)) == 1 else None
+    matches = [i for i, question in enumerate(questions)
+               if any(option.get('label') == reply for option in question.get('options', []) if isinstance(option, dict))]
+    return matches[0] if len(matches) == 1 else 0 if len(questions) == 1 else None
+
+
 def observe_question(repo, raw, event, host, session_id):
     """Reuse the host's request-bound question reply extraction (including Pi)."""
     from scripts.native_route import bind_approval_question, observed_replies
-    if not session_id or (raw.get('tool_name') or raw.get('toolName')) != 'ask_user_question':
+    if (not session_id or (raw.get('tool_name') or raw.get('toolName')) != 'ask_user_question'
+            or raw.get('isError') or raw.get('is_error')):
         return
     path = repo / ROOT / 'questions.json'
     record = read(path, {'id': 'project-setup', 'work_item_id': 'project-setup', 'contexts': [], 'questions': [], 'inputs': {}})
@@ -84,35 +106,43 @@ def observe_question(repo, raw, event, host, session_id):
     if context not in record['contexts']:
         record['contexts'].append(context)
     call_id = raw.get('toolCallId') or raw.get('tool_call_id') or raw.get('tool_use_id')
+    input_key = digest({'host': host, 'session_id': session_id, 'tool_call_id': call_id})
     if event == 'pre_tool':
         if bind_approval_question(record, 'project-setup', raw, host, session_id):
             inputs = raw.get('tool_input') or raw.get('input') or {}
             if len(str(inputs)) < 65536:
-                record['inputs'][str(call_id)] = inputs
+                record['inputs'][input_key] = inputs
             atomic_json(path, record)
         return
     replies = observed_replies(record, 'project-setup', raw, event, host, session_id)
     if not replies:
         return
-    options = []
-    def collect(value):
-        if isinstance(value, dict):
-            if isinstance(value.get('label'), str):
-                options.append(value)
-            for child in value.values():
-                collect(child)
-        elif isinstance(value, list):
-            for child in value:
-                collect(child)
-    collect(record['inputs'].get(str(call_id), {}))
-    for reply in replies:
-        selected = [option for option in options if option['label'] == reply]
-        quote = reply
-        if len(selected) == 1:
-            quote += ' ' + str(selected[0].get('description') or '')
-        identity = observe_prompt(repo, quote, host, session_id)
-        if identity:
-            evidence_path = repo / ROOT / 'evidence' / (identity + '.json')
-            evidence = read(evidence_path)
-            evidence.update(tool_call_id=call_id, selected_reply=reply)
-            atomic_json(evidence_path, evidence)
+    inputs = record['inputs'].get(input_key)
+    # Legacy inputs were keyed only by call ID. Never reuse them after a
+    # same-ID binding appeared on another host/session.
+    if inputs is None and sum(row.get('tool_call_id') == call_id for row in record['questions']) == 1:
+        inputs = record['inputs'].get(str(call_id))
+    questions = (inputs or {}).get('questions', [])
+    questions = questions if isinstance(questions, list) and all(isinstance(q, dict) for q in questions) else []
+    response = raw.get('tool_response')
+    details = raw.get('details') or (response.get('details') if isinstance(response, dict) else {})
+    for answer in (details or {}).get('answers', []):
+        if not isinstance(answer, dict):
+            continue
+        values = [answer.get('answer') or answer.get('selectedLabel')]
+        values += [value.get('label') if isinstance(value, dict) else value for value in answer.get('selectedOptions', [])]
+        for reply in values:
+            if not isinstance(reply, str) or reply not in replies:
+                continue
+            index = _question_index(questions, answer, reply)
+            question = questions[index] if index is not None else {}
+            selected = [option for option in question.get('options', [])
+                        if isinstance(option, dict) and option.get('label') == reply]
+            quote = reply
+            selection = {'tool_call_id': call_id, 'selected_reply': reply, 'question_index': index}
+            if len(selected) == 1:
+                option = {'label': reply, 'description': str(selected[0].get('description') or '')}
+                quote += ' ' + option['description']
+                selection.update(question=question.get('question'), selected_option=option)
+            observe_prompt(repo, quote, host, session_id, selection=selection)
+    return True

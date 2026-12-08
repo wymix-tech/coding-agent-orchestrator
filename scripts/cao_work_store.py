@@ -76,6 +76,8 @@ def _read_work(repo: Path, work_id: str) -> dict[str, Any] | None:
     if value is not None:
         if not isinstance(value, dict) or value.get('id') != work_id:
             raise ValueError('LIFECYCLE_WORK_SHAPE_INVALID')
+        from scripts.orchestration_policy import version
+        version(value)
         contract = value.get('lifecycle_contract', 1)
         if type(contract) is not int or contract not in {1, 2}:
             raise ValueError('LIFECYCLE_CONTRACT_UNSUPPORTED')
@@ -133,7 +135,7 @@ def _persist_work(repo: Path, work: dict[str, Any]) -> None:
                     ((current.get("acceptance") or {}).get("version") != 2
                      and (work.get("acceptance") or {}).get("version") == 2)):
         backup_once(repo, work_path(repo, work["id"]))
-    saved = {"pending_events": [], **work, "integrity_version": 2,
+    saved = {"pending_events": [], **work, **({"review_policy": "coordinator-records-v1"} if not current else {}), "integrity_version": 2,
              "state_revision": revision + 1, "updated_at": now()}
     for event in saved["pending_events"]:
         # Replayed outbox entries retain their original business revision.
@@ -147,6 +149,8 @@ def _persist_work(repo: Path, work: dict[str, Any]) -> None:
 
 @locked_repo
 def save_work(repo: Path, work: dict[str, Any]) -> None:
+    from scripts.orchestration_policy import version
+    version(work)
     current = _read_work(repo, work["id"])
     generation = int((current or {}).get("execution_generation", 0))
     if current and any(current.get(key) != work.get(key) for key in ("status", "requirement", "acceptance")):

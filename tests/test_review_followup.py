@@ -101,8 +101,9 @@ class ReviewFollowup(unittest.TestCase):
                 raw = t.declaration()
                 raw.update(profile=profile, build_route="oneshot")
                 t.propose(raw)
-                self.assertEqual("NATIVE_REVIEW_REQUIRED", review_state(t.repo, t.work(), cao.code_snapshot)["reason"])
-                t.run_cli("verify", expected=2)
+                self.assertTrue(review_state(t.repo, t.work(), cao.code_snapshot)["ready"])
+                verification = t.run_cli("verify", expected=1)
+                self.assertEqual("failed", verification["verification"]["status"])
                 subprocess.run(["git", "init", "-q"], cwd=t.repo, check=True)
                 self.assertEqual("NATIVE_SPEC_UNTRACKED", commit_state(t.repo, t.work(), cao.SNAPSHOT_IGNORE_DIRS)["reason"])
 
@@ -206,7 +207,7 @@ class ReviewFollowup(unittest.TestCase):
         t.run_cli("host-event", "--host", "pi", raw={"event": "prompt_submit", "session_id": "unseen", "prompt": "批准并继续"})
         self.assertEqual("approved", t.work()["sdd"]["spec_approval"]["status"])
 
-    def test_standard_oneshot_requires_review_then_commit_and_can_finish(self):
+    def test_standard_oneshot_keeps_technical_checks_and_commit_with_informational_reviews(self):
         t = self.case
         t.write(t.spec, ONESHOT)
         raw = t.declaration()
@@ -232,10 +233,8 @@ class ReviewFollowup(unittest.TestCase):
         t.run_cli("reopen", "--reanchor", "--reason", "Reviewed native fixture acceptance")
         t.run_cli("sdd", "workflow", "execute", "--command", "bmad-build")
         t.run_cli("sdd", "workflow", "complete", "--artifact", t.spec, "--no-plan")
-        for gate in ("scope_review", "implementation_review"):
-            t.run_cli("gate", "satisfy", "--gate", gate, "--evidence", "Explicit fixture review")
         subprocess.run(["git", "init", "-q"], cwd=t.repo, check=True, capture_output=True)
-        self.assertEqual("NATIVE_REVIEW_REQUIRED", t.run_cli("verify", expected=2)["error"])
+        self.assertNotIn("native_review", t.run_cli("conformance", "show").get("blockers", []))
         fixture_native_review(t.repo, lambda repo, *args: (0, t.run_cli(*args)), t.wid)
         t.run_cli("verify")
         t.run_cli("sdd", "acceptance", "run")
